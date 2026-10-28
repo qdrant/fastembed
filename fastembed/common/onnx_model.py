@@ -1,3 +1,5 @@
+import ctypes
+import ctypes.util
 import importlib.util
 import os
 import json
@@ -82,6 +84,54 @@ def cuda_fallback_message(current_providers: list[str]) -> str:
         '`pip install -U "onnxruntime-gpu[cuda,cudnn]"` (CUDA 13, NVIDIA driver 580 or newer), '
         'or `pip install "onnxruntime-gpu[cuda,cudnn]>=1.21,<1.27"` (CUDA 12).'
     )
+
+
+@cache
+def default_intra_op_threads() -> int | None:
+    """Threads per session when the caller sets none, or None to keep onnxruntime's default.
+
+    onnxruntime starts a thread per core. On Apple silicon that includes the efficiency cores,
+    which the performance cores wait for at every operator, so the performance cores alone are
+    faster. In a Linux container capped by a CPU quota, onnxruntime still counts every core of
+    the host, so the threads follow the quota instead.
+    """
+    if sys.platform == "darwin":
+        return _sysctl_int(b"hw.perflevel0.physicalcpu")
+    if sys.platform.startswith("linux"):
+        limit = _cgroup_cpu_limit()
+        if limit is not None and limit < (os.cpu_count() or limit + 1):
+            return limit
+    return None
+
+
+def _sysctl_int(name: bytes) -> int | None:
+    try:
+        libc = ctypes.CDLL(ctypes.util.find_library("c"))
+        value = ctypes.c_int(0)
+        size = ctypes.c_size_t(ctypes.sizeof(value))
+        if libc.sysctlbyname(name, ctypes.byref(value), ctypes.byref(size), None, 0) != 0:
+            return None  # e.g. Intel Macs, which have a single performance level
+    except (OSError, AttributeError):
+        return None
+    return value.value if value.value > 0 else None
+
+
+def _cgroup_cpu_limit() -> int | None:
+    """Whole CPUs of the cgroup v2 or v1 quota, None without a quota."""
+    try:
+        quota, period = Path("/sys/fs/cgroup/cpu.max").read_text().split()
+    except (OSError, ValueError):
+        try:
+            quota = Path("/sys/fs/cgroup/cpu/cpu.cfs_quota_us").read_text().strip()
+            period = Path("/sys/fs/cgroup/cpu/cpu.cfs_period_us").read_text().strip()
+        except OSError:
+            return None
+    if quota in ("max", "-1"):
+        return None
+    try:
+        return max(1, int(quota) // int(period))
+    except (ValueError, ZeroDivisionError):
+        return None
 
 
 @dataclass
@@ -213,6 +263,8 @@ class OnnxModel(Generic[T]):
         if threads is not None:
             so.intra_op_num_threads = threads
             so.inter_op_num_threads = threads
+        elif (default_threads := default_intra_op_threads()) is not None:
+            so.intra_op_num_threads = default_threads
 
         if extra_session_options is not None:
             self.add_extra_session_options(so, extra_session_options)
