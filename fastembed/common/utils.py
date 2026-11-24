@@ -202,9 +202,7 @@ def _cgroup_cpu_limit() -> int | None:
 
 
 def get_all_punctuation() -> set[str]:
-    return set(
-        chr(i) for i in range(sys.maxunicode) if unicodedata.category(chr(i)).startswith("P")
-    )
+    return {chr(i) for i in range(sys.maxunicode) if unicodedata.category(chr(i)).startswith("P")}
 
 
 def remove_non_alphanumeric(text: str) -> str:
