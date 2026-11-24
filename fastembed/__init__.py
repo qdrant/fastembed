@@ -42,11 +42,11 @@ def list_supported_models() -> dict[str, list[dict[str, Any]]]:
 
 __version__ = version
 __all__ = [
-    "TextEmbedding",
-    "SparseTextEmbedding",
-    "SparseEmbedding",
     "ImageEmbedding",
-    "LateInteractionTextEmbedding",
     "LateInteractionMultimodalEmbedding",
+    "LateInteractionTextEmbedding",
+    "SparseEmbedding",
+    "SparseTextEmbedding",
+    "TextEmbedding",
     "list_supported_models",
 ]
