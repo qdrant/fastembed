@@ -147,6 +147,37 @@ def define_cache_dir(cache_dir: str | None = None) -> Path:
     return cache_path
 
 
+def available_cpu_count() -> int:
+    """CPUs this process may use.
+
+    On Linux that's the smaller of the affinity mask (taskset, a container's cpuset) and the
+    cgroup CPU quota (`docker --cpus`, Kubernetes CPU limits), which `os.cpu_count()` ignores.
+    """
+    if not sys.platform.startswith("linux"):
+        return os.cpu_count() or 1
+    count = len(os.sched_getaffinity(0))
+    quota = _cgroup_cpu_limit()
+    return count if quota is None else min(count, quota)
+
+
+def _cgroup_cpu_limit() -> int | None:
+    """Whole CPUs of the cgroup v2 or v1 quota, None without a quota."""
+    try:
+        quota, period = Path("/sys/fs/cgroup/cpu.max").read_text().split()
+    except (OSError, ValueError):
+        try:
+            quota = Path("/sys/fs/cgroup/cpu/cpu.cfs_quota_us").read_text().strip()
+            period = Path("/sys/fs/cgroup/cpu/cpu.cfs_period_us").read_text().strip()
+        except OSError:
+            return None
+    if quota in ("max", "-1"):
+        return None
+    try:
+        return max(1, int(quota) // int(period))
+    except (ValueError, ZeroDivisionError):
+        return None
+
+
 def get_all_punctuation() -> set[str]:
     return set(
         chr(i) for i in range(sys.maxunicode) if unicodedata.category(chr(i)).startswith("P")

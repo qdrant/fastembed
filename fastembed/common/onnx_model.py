@@ -20,7 +20,7 @@ from tokenizers import Tokenizer
 
 from fastembed.common.onnx_external_data import ONNX_SNAPSHOTS_DIR, link_external_data
 from fastembed.common.types import OnnxProvider, NumpyArray, Device
-from fastembed.common.utils import MAX_BATCH_TOKENS
+from fastembed.common.utils import MAX_BATCH_TOKENS, available_cpu_count
 from fastembed.parallel_processor import Worker
 
 # onnxruntime imported before fastembed: stop telemetry for the sessions created here.
@@ -90,16 +90,17 @@ def cuda_fallback_message(current_providers: list[str]) -> str:
 def default_intra_op_threads() -> int | None:
     """Threads per session when the caller sets none, or None to keep onnxruntime's default.
 
-    onnxruntime starts a thread per core. On Apple silicon that includes the efficiency cores,
-    which the performance cores wait for at every operator, so the performance cores alone are
-    faster. In a Linux container capped by a CPU quota, onnxruntime still counts every core of
-    the host, so the threads follow the quota instead.
+    On Apple silicon onnxruntime starts a thread for every two cores, which leaves performance
+    cores idle, and a thread on every core is no faster, since the performance cores then wait
+    for the efficiency cores at every operator. A thread per performance core beats both. On
+    Linux onnxruntime counts the host's cores, ignoring a CPU quota or an affinity mask such as
+    a container's cpuset, so the threads follow the CPUs the process may use instead.
     """
     if sys.platform == "darwin":
         return _sysctl_int(b"hw.perflevel0.physicalcpu")
     if sys.platform.startswith("linux"):
-        limit = _cgroup_cpu_limit()
-        if limit is not None and limit < (os.cpu_count() or limit + 1):
+        limit = available_cpu_count()
+        if limit < (os.cpu_count() or limit + 1):
             return limit
     return None
 
@@ -114,24 +115,6 @@ def _sysctl_int(name: bytes) -> int | None:
     except (OSError, AttributeError):
         return None
     return value.value if value.value > 0 else None
-
-
-def _cgroup_cpu_limit() -> int | None:
-    """Whole CPUs of the cgroup v2 or v1 quota, None without a quota."""
-    try:
-        quota, period = Path("/sys/fs/cgroup/cpu.max").read_text().split()
-    except (OSError, ValueError):
-        try:
-            quota = Path("/sys/fs/cgroup/cpu/cpu.cfs_quota_us").read_text().strip()
-            period = Path("/sys/fs/cgroup/cpu/cpu.cfs_period_us").read_text().strip()
-        except OSError:
-            return None
-    if quota in ("max", "-1"):
-        return None
-    try:
-        return max(1, int(quota) // int(period))
-    except (ValueError, ZeroDivisionError):
-        return None
 
 
 @dataclass
