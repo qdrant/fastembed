@@ -387,11 +387,7 @@ class Compose:
         if mode in ("CLIPImageProcessor", "SiglipImageProcessor"):
             if config.get("do_resize", False):
                 size = config["size"]
-                if (
-                    mode == "CLIPImageProcessor"
-                    and isinstance(size, int)
-                    and not isinstance(size, bool)
-                ):
+                if isinstance(size, int):  # older CLIP configs store the shortest edge as an int
                     size = {"shortest_edge": size}
                 if "shortest_edge" in size:
                     size = size["shortest_edge"]
