@@ -161,12 +161,14 @@ def available_cpu_count() -> int:
     On Linux that's the smaller of the affinity mask (taskset, a container's cpuset) and the
     cgroup CPU quota (`docker --cpus`, Kubernetes CPU limits), which `os.cpu_count()` ignores.
     """
+    count = os.cpu_count() or 1
     if not sys.platform.startswith("linux"):
-        return os.cpu_count() or 1
+        return count
     try:
-        count = len(os.sched_getaffinity(0))
+        # the cap keeps Python 3.13's PYTHON_CPU_COUNT override, which only os.cpu_count() honors
+        count = min(count, len(os.sched_getaffinity(0)))
     except OSError:  # a sandbox that blocks the call
-        count = os.cpu_count() or 1
+        pass
     quota = _cgroup_cpu_limit()
     return count if quota is None else min(count, quota)
 
@@ -179,7 +181,7 @@ def _cgroup_cpu_limit() -> int | None:
         try:
             quota = CGROUP_V1_CPU_QUOTA.read_text().strip()
             period = CGROUP_V1_CPU_PERIOD.read_text().strip()
-        except OSError:
+        except (OSError, ValueError):  # ValueError covers a file that isn't text
             return None
     if quota in CGROUP_NO_QUOTA:
         return None
