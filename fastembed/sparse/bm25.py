@@ -293,7 +293,13 @@ class Bm25(SparseTextEmbeddingBase):
         )
 
     def _stem(self, tokens: list[str]) -> list[str]:
-        return [stemmed for token in tokens if (stemmed := self._cached_stem(token))]
+        # overlong tokens stay out of the cache, which caps entries, not their size
+        max_length = self.token_max_length
+        return [
+            stemmed
+            for token in tokens
+            if len(token) <= max_length and (stemmed := self._cached_stem(token))
+        ]
 
     def _stem_token(self, token: str) -> str:
         """The stemmed token, or "" for a token that doesn't count."""
@@ -303,9 +309,6 @@ class Bm25(SparseTextEmbeddingBase):
             return ""
 
         if lower_token in self.stopwords:
-            return ""
-
-        if len(token) > self.token_max_length:
             return ""
 
         return self.stemmer.stem_word(lower_token) if self.stemmer is not None else lower_token

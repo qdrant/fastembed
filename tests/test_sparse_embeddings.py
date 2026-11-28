@@ -290,6 +290,13 @@ def test_stem_case_insensitive_stopwords(model_cache) -> None:
         bm25_instance.punctuation = original_punctuation
 
 
+def test_stem_cache_skips_overlong_tokens() -> None:
+    model = Bm25("Qdrant/bm25", language="english")
+
+    assert model._stem(["running", "x" * 41]) == ["run"]
+    assert model._cached_stem.cache_info().currsize == 1
+
+
 @pytest.mark.parametrize("disable_stemmer", [True, False])
 def test_disable_stemmer_behavior(disable_stemmer: bool) -> None:
     # Setup
