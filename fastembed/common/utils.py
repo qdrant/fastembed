@@ -147,6 +147,14 @@ def define_cache_dir(cache_dir: str | None = None) -> Path:
     return cache_path
 
 
+# the CPU quota of the process's cgroup: v2 keeps "<quota> <period>" in one file, v1 in two
+CGROUP_V2_CPU_MAX = Path("/sys/fs/cgroup/cpu.max")
+CGROUP_V1_CPU_QUOTA = Path("/sys/fs/cgroup/cpu/cpu.cfs_quota_us")
+CGROUP_V1_CPU_PERIOD = Path("/sys/fs/cgroup/cpu/cpu.cfs_period_us")
+# the quota values of a cgroup without a CPU limit, in v2 and v1
+CGROUP_NO_QUOTA = ("max", "-1")
+
+
 def available_cpu_count() -> int:
     """CPUs this process may use.
 
@@ -155,7 +163,10 @@ def available_cpu_count() -> int:
     """
     if not sys.platform.startswith("linux"):
         return os.cpu_count() or 1
-    count = len(os.sched_getaffinity(0))
+    try:
+        count = len(os.sched_getaffinity(0))
+    except OSError:  # a sandbox that blocks the call
+        count = os.cpu_count() or 1
     quota = _cgroup_cpu_limit()
     return count if quota is None else min(count, quota)
 
@@ -163,14 +174,14 @@ def available_cpu_count() -> int:
 def _cgroup_cpu_limit() -> int | None:
     """Whole CPUs of the cgroup v2 or v1 quota, None without a quota."""
     try:
-        quota, period = Path("/sys/fs/cgroup/cpu.max").read_text().split()
+        quota, period = CGROUP_V2_CPU_MAX.read_text().split()
     except (OSError, ValueError):
         try:
-            quota = Path("/sys/fs/cgroup/cpu/cpu.cfs_quota_us").read_text().strip()
-            period = Path("/sys/fs/cgroup/cpu/cpu.cfs_period_us").read_text().strip()
+            quota = CGROUP_V1_CPU_QUOTA.read_text().strip()
+            period = CGROUP_V1_CPU_PERIOD.read_text().strip()
         except OSError:
             return None
-    if quota in ("max", "-1"):
+    if quota in CGROUP_NO_QUOTA:
         return None
     try:
         return max(1, int(quota) // int(period))

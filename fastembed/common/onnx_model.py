@@ -86,6 +86,10 @@ def cuda_fallback_message(current_providers: list[str]) -> str:
     )
 
 
+# sysctl with the number of performance cores on Apple silicon (macOS 12 and later)
+PERFORMANCE_CORES_SYSCTL = b"hw.perflevel0.physicalcpu"
+
+
 @cache
 def default_intra_op_threads() -> int | None:
     """Threads per session when the caller sets none, or None to keep onnxruntime's default.
@@ -97,7 +101,7 @@ def default_intra_op_threads() -> int | None:
     a container's cpuset, so the threads follow the CPUs the process may use instead.
     """
     if sys.platform == "darwin":
-        return _sysctl_int(b"hw.perflevel0.physicalcpu")
+        return _sysctl_int(PERFORMANCE_CORES_SYSCTL)
     if sys.platform.startswith("linux"):
         limit = available_cpu_count()
         if limit < (os.cpu_count() or limit + 1):
