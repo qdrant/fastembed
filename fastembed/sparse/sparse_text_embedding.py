@@ -37,7 +37,7 @@ class SparseTextEmbedding(SparseTextEmbeddingBase):
                 ```
                 [
                     {
-                        "model": "prithvida/SPLADE_PP_en_v1",
+                        "model": "prithivida/Splade_PP_en_v1",
                         "vocab_size": 30522,
                         "description": "Independent Implementation of SPLADE++ Model for English",
                         "license": "apache-2.0",

@@ -5,7 +5,6 @@ from fastembed import _telemetry as _telemetry  # first: opts out before onnxrun
 from fastembed.image import ImageEmbedding
 from fastembed.late_interaction import LateInteractionTextEmbedding
 from fastembed.late_interaction_multimodal import LateInteractionMultimodalEmbedding
-from fastembed.rerank.cross_encoder import TextCrossEncoder
 from fastembed.sparse import SparseEmbedding, SparseTextEmbedding
 from fastembed.text import TextEmbedding
 
@@ -21,6 +20,9 @@ def list_supported_models() -> dict[str, list[dict[str, Any]]]:
     Returns:
         dict[str, list[dict[str, Any]]]: Each class's supported models, keyed by class name.
     """
+    # imported here so that TextCrossEncoder is importable only from fastembed.rerank
+    from fastembed.rerank.cross_encoder import TextCrossEncoder
+
     model_classes = (
         TextEmbedding,
         SparseTextEmbedding,

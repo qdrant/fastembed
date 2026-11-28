@@ -33,7 +33,7 @@ def test_gpu_via_providers(device_id: int | None) -> None:
     assert options["CUDAExecutionProvider"]["device_id"] == str(device_id)
 
     embedding_model = SparseTextEmbedding(
-        "prithvida/Splade_PP_en_v1",
+        "prithivida/Splade_PP_en_v1",
         providers=providers,
         cache_dir=CACHE_DIR,
     )
@@ -102,7 +102,7 @@ def test_gpu_cuda_device_ids(device_ids: list[int] | None) -> None:
     ), f"Text embedding: {options}"
 
     embedding_model = SparseTextEmbedding(
-        "prithvida/Splade_PP_en_v1",
+        "prithivida/Splade_PP_en_v1",
         cuda=True,
         device_ids=device_ids,
         cache_dir=CACHE_DIR,
@@ -185,7 +185,7 @@ def test_multi_gpu_parallel_inference(device_ids: list[int] | None, parallel: in
     list(embedding_model.embed(docs, batch_size=batch_size, parallel=parallel))
 
     embedding_model = SparseTextEmbedding(
-        "prithvida/Splade_PP_en_v1",
+        "prithivida/Splade_PP_en_v1",
         cuda=True,
         device_ids=device_ids,
         cache_dir=CACHE_DIR,
