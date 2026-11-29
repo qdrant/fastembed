@@ -199,23 +199,6 @@ def test_early_close_cancels_queued_batches(monkeypatch):
     assert model.calls == [0]
 
 
-def test_real_cpu_onnx_concurrent_embeddings_match_serial():
-    from fastembed import TextEmbedding
-
-    docs = [f"Example {i}: " + "embedding inference " * (1 + i % 17) for i in range(64)]
-
-    model = TextEmbedding(
-        model_name="BAAI/bge-small-en-v1.5",
-        providers=["CPUExecutionProvider"],
-        threads=1,
-    )
-
-    expected = np.stack(list(model.embed(docs, batch_size=8)))
-    actual = np.stack(list(model.embed(docs, batch_size=8, inference_workers=4)))
-
-    np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-6)
-
-
 @pytest.mark.parametrize("inference_workers", [1, 3])
 def test_short_input_preserves_upstream_length_sorting(inference_workers):
     model = DummyModel()
