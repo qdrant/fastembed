@@ -752,4 +752,4 @@ class ModelManagement(Generic[T]):
                 time.sleep(sleep)
                 sleep *= 3
 
-        raise ValueError(f"Could not load model {model.model} from any source.")
+        raise ValueError(f"Could not load model {model.model} from any source.") from last_error
