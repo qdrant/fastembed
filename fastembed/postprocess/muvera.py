@@ -157,7 +157,7 @@ class Muvera:
         model: MultiVectorModel,
         k_sim: int = 5,
         dim_proj: int = 16,
-        r_reps: int = 20,  # noqa[naming]
+        r_reps: int = 20,
         random_seed: int = 42,
     ) -> "Muvera":
         """

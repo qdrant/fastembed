@@ -13,7 +13,7 @@ from tokenizers import Tokenizer
 from fastembed.common.model_description import DenseModelDescription, ModelSource
 from fastembed.common.safetensors_utils import load_safetensors
 from fastembed.common.types import Device, NumpyArray
-from fastembed.common.utils import define_cache_dir, iter_batch, normalize, available_cpu_count
+from fastembed.common.utils import available_cpu_count, define_cache_dir, iter_batch, normalize
 from fastembed.parallel_processor import ParallelWorkerPool, Worker
 from fastembed.text.text_embedding_base import TextEmbeddingBase
 

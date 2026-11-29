@@ -110,7 +110,7 @@ def default_intra_op_threads() -> int | None:
             # not os.cpu_count(), which PYTHON_CPU_COUNT lowers to the limit and so hides it
             if limit < os.sysconf(ONLINE_CPUS_SYSCONF):
                 return limit
-    except Exception:  # a failed CPU check must never stop a model from loading
+    except Exception:  # a failed CPU check must never stop a model from loading  # noqa: BLE001, S110
         pass
     return None
 
@@ -126,7 +126,7 @@ def _sysctl_int(name: bytes) -> int | None:
         if libc.sysctlbyname(name, ctypes.byref(value), ctypes.byref(size), None, 0) != 0:
             return None  # e.g. Intel Macs, which have a single performance level
         return value.value if value.value > 0 else None
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
 
 

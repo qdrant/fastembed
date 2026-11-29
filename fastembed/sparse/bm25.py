@@ -11,11 +11,11 @@ from py_rust_stemmers import SnowballStemmer
 
 from fastembed.common.model_description import ModelSource, SparseModelDescription
 from fastembed.common.utils import (
+    available_cpu_count,
     define_cache_dir,
     get_all_punctuation,
     iter_batch,
     remove_non_alphanumeric,
-    available_cpu_count,
 )
 from fastembed.parallel_processor import ParallelWorkerPool, Worker
 from fastembed.sparse.sparse_embedding_base import (
