@@ -1,5 +1,3 @@
-import ctypes
-import ctypes.util
 import importlib.util
 import os
 import json
@@ -102,28 +100,34 @@ def default_intra_op_threads() -> int | None:
     ignoring a CPU quota, an affinity mask such as a container's cpuset, and PYTHON_CPU_COUNT, so
     the threads follow the CPUs the process may use instead.
     """
-    if sys.platform == "darwin":
-        cores = _sysctl_int(PERFORMANCE_CORES_SYSCTL)
-        # macOS has no quota or affinity mask, so this cap only matters when PYTHON_CPU_COUNT is set
-        return None if cores is None else min(cores, available_cpu_count())
-    if sys.platform.startswith("linux"):
-        limit = available_cpu_count()
-        # not os.cpu_count(), which PYTHON_CPU_COUNT lowers to the limit and so hides it
-        if limit < os.sysconf(ONLINE_CPUS_SYSCONF):
-            return limit
+    try:
+        if sys.platform == "darwin":
+            cores = _sysctl_int(PERFORMANCE_CORES_SYSCTL)
+            # macOS has no quota or affinity mask, so this cap only matters with PYTHON_CPU_COUNT
+            return None if cores is None else min(cores, available_cpu_count())
+        if sys.platform.startswith("linux"):
+            limit = available_cpu_count()
+            # not os.cpu_count(), which PYTHON_CPU_COUNT lowers to the limit and so hides it
+            if limit < os.sysconf(ONLINE_CPUS_SYSCONF):
+                return limit
+    except Exception:  # a failed CPU check must never stop a model from loading
+        pass
     return None
 
 
 def _sysctl_int(name: bytes) -> int | None:
     try:
+        import ctypes
+        import ctypes.util
+
         libc = ctypes.CDLL(ctypes.util.find_library("c"))
         value = ctypes.c_int(0)
         size = ctypes.c_size_t(ctypes.sizeof(value))
         if libc.sysctlbyname(name, ctypes.byref(value), ctypes.byref(size), None, 0) != 0:
             return None  # e.g. Intel Macs, which have a single performance level
-    except (OSError, AttributeError):
+        return value.value if value.value > 0 else None
+    except Exception:
         return None
-    return value.value if value.value > 0 else None
 
 
 @dataclass

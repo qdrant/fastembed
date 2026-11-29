@@ -164,30 +164,28 @@ def available_cpu_count() -> int:
     count = os.cpu_count() or 1
     if not sys.platform.startswith("linux"):
         return count
+    # separate tries, so that a failed affinity call (a sandbox may block it) keeps the quota
     try:
         # the cap keeps Python 3.13's PYTHON_CPU_COUNT override, which only os.cpu_count() honors
         count = min(count, len(os.sched_getaffinity(0)))
-    except OSError:  # a sandbox that blocks the call
+    except Exception:
         pass
     quota = _cgroup_cpu_limit()
     return count if quota is None else min(count, quota)
 
 
 def _cgroup_cpu_limit() -> int | None:
-    """Whole CPUs of the cgroup v2 or v1 quota, None without a quota."""
+    """Whole CPUs of the cgroup v2 or v1 quota, None without a quota or when it can't be read."""
     try:
-        quota, period = CGROUP_V2_CPU_MAX.read_text().split()
-    except (OSError, ValueError):
         try:
+            quota, period = CGROUP_V2_CPU_MAX.read_text().split()
+        except Exception:  # no cgroup v2, or a cpu.max that can't be parsed
             quota = CGROUP_V1_CPU_QUOTA.read_text().strip()
             period = CGROUP_V1_CPU_PERIOD.read_text().strip()
-        except (OSError, ValueError):  # ValueError covers a file that isn't text
+        if quota in CGROUP_NO_QUOTA:
             return None
-    if quota in CGROUP_NO_QUOTA:
-        return None
-    try:
         return max(1, int(quota) // int(period))
-    except (ValueError, ZeroDivisionError):
+    except Exception:
         return None
 
 
