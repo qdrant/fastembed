@@ -167,3 +167,38 @@ def test_download_failure_only_sleeps_between_attempts(
     assert download.call_count == retries + 1
     assert fallback.call_count == (retries if with_url_fallback else 0)
     assert sleep.call_args_list == [call(delay) for delay in delays]
+
+
+@pytest.mark.parametrize("with_url_fallback", [False, True])
+def test_download_failure_keeps_the_last_error_as_the_cause(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    with_url_fallback: bool,
+) -> None:
+    """The final ValueError must say *why* loading failed, not only that it did."""
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    source = ModelSource(
+        hf="test/missing-model",
+        url="https://example.invalid/model.tar.gz" if with_url_fallback else None,
+    )
+    model = BaseModelDescription(
+        model="test/missing-model",
+        sources=source,
+        model_file="model.onnx",
+        description="Test fixture",
+        license="Apache-2.0",
+        size_in_GB=0.0,
+    )
+    hf_error = OSError("hub unreachable")
+    url_error = OSError("bucket unreachable")
+    monkeypatch.setattr(
+        ModelManagement, "download_files_from_huggingface", Mock(side_effect=hf_error)
+    )
+    monkeypatch.setattr(ModelManagement, "retrieve_model_gcs", Mock(side_effect=url_error))
+    monkeypatch.setattr(model_management.time, "sleep", Mock())
+
+    with pytest.raises(ValueError, match="Could not load model test/missing-model") as excinfo:
+        ModelManagement.download_model(model, str(tmp_path), retries=2)
+
+    # The most recent failure is chained, so callers and tracebacks can see the real reason.
+    assert excinfo.value.__cause__ is (url_error if with_url_fallback else hf_error)
