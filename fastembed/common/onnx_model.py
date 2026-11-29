@@ -88,23 +88,28 @@ def cuda_fallback_message(current_providers: list[str]) -> str:
 
 # sysctl with the number of performance cores on Apple silicon (macOS 12 and later)
 PERFORMANCE_CORES_SYSCTL = b"hw.perflevel0.physicalcpu"
+# sysconf with the number of online CPUs, which Python 3.13's PYTHON_CPU_COUNT doesn't change
+ONLINE_CPUS_SYSCONF = "SC_NPROCESSORS_ONLN"
 
 
-@cache
 def default_intra_op_threads() -> int | None:
     """Threads per session when the caller sets none, or None to keep onnxruntime's default.
 
     On Apple silicon onnxruntime starts a thread for every two cores, which leaves performance
     cores idle, and a thread on every core is no faster, since the performance cores then wait
-    for the efficiency cores at every operator. A thread per performance core beats both. On
-    Linux onnxruntime counts the host's cores, ignoring a CPU quota or an affinity mask such as
-    a container's cpuset, so the threads follow the CPUs the process may use instead.
+    for the efficiency cores at every operator. A thread per performance core beats both, up to
+    Python 3.13's PYTHON_CPU_COUNT override. On Linux onnxruntime counts the host's cores,
+    ignoring a CPU quota, an affinity mask such as a container's cpuset, and PYTHON_CPU_COUNT, so
+    the threads follow the CPUs the process may use instead.
     """
     if sys.platform == "darwin":
-        return _sysctl_int(PERFORMANCE_CORES_SYSCTL)
+        cores = _sysctl_int(PERFORMANCE_CORES_SYSCTL)
+        # macOS has no quota or affinity mask, so this cap only matters when PYTHON_CPU_COUNT is set
+        return None if cores is None else min(cores, available_cpu_count())
     if sys.platform.startswith("linux"):
         limit = available_cpu_count()
-        if limit < (os.cpu_count() or limit + 1):
+        # not os.cpu_count(), which PYTHON_CPU_COUNT lowers to the limit and so hides it
+        if limit < os.sysconf(ONLINE_CPUS_SYSCONF):
             return limit
     return None
 
