@@ -374,5 +374,6 @@ class Bm42TextEmbeddingWorker(TextEmbeddingWorker[SparseEmbedding]):
         return Bm42(
             model_name=model_name,
             cache_dir=cache_dir,
+            threads=1,
             **kwargs,
         )

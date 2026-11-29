@@ -1,4 +1,3 @@
-import os
 from collections import deque
 from multiprocessing import get_all_start_methods
 from pathlib import Path
@@ -15,7 +14,12 @@ from fastembed.common.onnx_model import (
 )
 from fastembed.common.types import NumpyArray, Device
 from fastembed.common.preprocessor_utils import load_tokenizer
-from fastembed.common.utils import iter_batch, iter_length_sorted_batches, restore_order
+from fastembed.common.utils import (
+    iter_batch,
+    iter_length_sorted_batches,
+    restore_order,
+    available_cpu_count,
+)
 from fastembed.parallel_processor import ParallelWorkerPool
 
 
@@ -149,7 +153,7 @@ class OnnxCrossEncoderModel(OnnxModel[float]):
             )
         else:
             if parallel == 0:
-                parallel = os.cpu_count()
+                parallel = available_cpu_count()
 
             start_method = "forkserver" if "forkserver" in get_all_start_methods() else "spawn"
             params = {

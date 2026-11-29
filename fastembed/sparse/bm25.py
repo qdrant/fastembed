@@ -1,4 +1,3 @@
-import os
 from collections import Counter
 from functools import lru_cache
 from multiprocessing import get_all_start_methods
@@ -13,6 +12,7 @@ from fastembed.common.utils import (
     iter_batch,
     get_all_punctuation,
     remove_non_alphanumeric,
+    available_cpu_count,
 )
 from fastembed.parallel_processor import ParallelWorkerPool, Worker
 from fastembed.sparse.sparse_embedding_base import (
@@ -234,7 +234,7 @@ class Bm25(SparseTextEmbeddingBase):
                 yield from self.raw_embed(batch)
         else:
             if parallel == 0:
-                parallel = os.cpu_count()
+                parallel = available_cpu_count()
 
             start_method = "forkserver" if "forkserver" in get_all_start_methods() else "spawn"
             params = {

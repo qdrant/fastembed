@@ -1,6 +1,5 @@
 import itertools
 import json
-import os
 import warnings
 from multiprocessing import get_all_start_methods
 from pathlib import Path
@@ -13,7 +12,7 @@ from tokenizers import Tokenizer
 from fastembed.common.model_description import DenseModelDescription, ModelSource
 from fastembed.common.safetensors_utils import load_safetensors
 from fastembed.common.types import Device, NumpyArray
-from fastembed.common.utils import define_cache_dir, iter_batch, normalize
+from fastembed.common.utils import define_cache_dir, iter_batch, normalize, available_cpu_count
 from fastembed.parallel_processor import ParallelWorkerPool, Worker
 from fastembed.text.text_embedding_base import TextEmbeddingBase
 
@@ -359,7 +358,7 @@ class StaticTextEmbedding(TextEmbeddingBase):
                 yield from self.raw_embed(batch)
         else:
             if parallel == 0:
-                parallel = os.cpu_count()
+                parallel = available_cpu_count()
 
             start_method = "forkserver" if "forkserver" in get_all_start_methods() else "spawn"
             params = {

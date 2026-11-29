@@ -18,7 +18,7 @@ from tokenizers import Tokenizer
 
 from fastembed.common.onnx_external_data import ONNX_SNAPSHOTS_DIR, link_external_data
 from fastembed.common.types import OnnxProvider, NumpyArray, Device
-from fastembed.common.utils import MAX_BATCH_TOKENS
+from fastembed.common.utils import MAX_BATCH_TOKENS, available_cpu_count
 from fastembed.parallel_processor import Worker
 
 # onnxruntime imported before fastembed: stop telemetry for the sessions created here.
@@ -82,6 +82,52 @@ def cuda_fallback_message(current_providers: list[str]) -> str:
         '`pip install -U "onnxruntime-gpu[cuda,cudnn]"` (CUDA 13, NVIDIA driver 580 or newer), '
         'or `pip install "onnxruntime-gpu[cuda,cudnn]>=1.21,<1.27"` (CUDA 12).'
     )
+
+
+# sysctl with the number of performance cores on Apple silicon (macOS 12 and later)
+PERFORMANCE_CORES_SYSCTL = b"hw.perflevel0.physicalcpu"
+# sysconf with the number of online CPUs, which Python 3.13's PYTHON_CPU_COUNT doesn't change
+ONLINE_CPUS_SYSCONF = "SC_NPROCESSORS_ONLN"
+
+
+def default_intra_op_threads() -> int | None:
+    """Threads per session when the caller sets none, or None to keep onnxruntime's default.
+
+    On Apple silicon onnxruntime starts a thread for every two cores, which leaves performance
+    cores idle, and a thread on every core is no faster, since the performance cores then wait
+    for the efficiency cores at every operator. A thread per performance core beats both, up to
+    Python 3.13's PYTHON_CPU_COUNT override. On Linux onnxruntime counts the host's cores,
+    ignoring a CPU quota, an affinity mask such as a container's cpuset, and PYTHON_CPU_COUNT, so
+    the threads follow the CPUs the process may use instead.
+    """
+    try:
+        if sys.platform == "darwin":
+            cores = _sysctl_int(PERFORMANCE_CORES_SYSCTL)
+            # macOS has no quota or affinity mask, so this cap only matters with PYTHON_CPU_COUNT
+            return None if cores is None else min(cores, available_cpu_count())
+        if sys.platform.startswith("linux"):
+            limit = available_cpu_count()
+            # not os.cpu_count(), which PYTHON_CPU_COUNT lowers to the limit and so hides it
+            if limit < os.sysconf(ONLINE_CPUS_SYSCONF):
+                return limit
+    except Exception:  # a failed CPU check must never stop a model from loading
+        pass
+    return None
+
+
+def _sysctl_int(name: bytes) -> int | None:
+    try:
+        import ctypes
+        import ctypes.util
+
+        libc = ctypes.CDLL(ctypes.util.find_library("c"))
+        value = ctypes.c_int(0)
+        size = ctypes.c_size_t(ctypes.sizeof(value))
+        if libc.sysctlbyname(name, ctypes.byref(value), ctypes.byref(size), None, 0) != 0:
+            return None  # e.g. Intel Macs, which have a single performance level
+        return value.value if value.value > 0 else None
+    except Exception:
+        return None
 
 
 @dataclass
@@ -213,6 +259,8 @@ class OnnxModel(Generic[T]):
         if threads is not None:
             so.intra_op_num_threads = threads
             so.inter_op_num_threads = threads
+        elif (default_threads := default_intra_op_threads()) is not None:
+            so.intra_op_num_threads = default_threads
 
         if extra_session_options is not None:
             self.add_extra_session_options(so, extra_session_options)

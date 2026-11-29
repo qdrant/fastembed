@@ -1,5 +1,4 @@
 import contextlib
-import os
 from multiprocessing import get_all_start_methods
 from pathlib import Path
 from typing import Any, Iterable, Sequence, Type
@@ -12,7 +11,7 @@ from fastembed.common.types import NumpyArray, Device
 from fastembed.common import ImageInput, OnnxProvider
 from fastembed.common.onnx_model import EmbeddingWorker, OnnxModel, OnnxOutputContext, T
 from fastembed.common.preprocessor_utils import load_preprocessor
-from fastembed.common.utils import iter_batch
+from fastembed.common.utils import iter_batch, available_cpu_count
 from fastembed.parallel_processor import ParallelWorkerPool
 
 # Holds type of the embedding result
@@ -127,7 +126,7 @@ class OnnxImageModel(OnnxModel[T]):
                 yield from self._post_process_onnx_output(self.onnx_embed(batch), **kwargs)
         else:
             if parallel == 0:
-                parallel = os.cpu_count()
+                parallel = available_cpu_count()
 
             start_method = "forkserver" if "forkserver" in get_all_start_methods() else "spawn"
             params = {
