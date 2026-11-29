@@ -1,11 +1,12 @@
 import os
-import sys
 import re
+import sys
 import tempfile
 import unicodedata
-from pathlib import Path
+from collections.abc import Callable, Iterable
 from itertools import islice
-from typing import Callable, Iterable, TypeVar
+from pathlib import Path
+from typing import TypeVar
 
 import numpy as np
 from numpy.typing import NDArray
@@ -179,7 +180,7 @@ def available_cpu_count() -> int:
     try:
         # the cap keeps Python 3.13's PYTHON_CPU_COUNT override, which only os.cpu_count() honors
         count = min(count, len(os.sched_getaffinity(0)))
-    except Exception:
+    except Exception:  # noqa: BLE001, S110
         pass
     quota = _cgroup_cpu_limit()
     return count if quota is None else min(count, quota)
@@ -190,20 +191,18 @@ def _cgroup_cpu_limit() -> int | None:
     try:
         try:
             quota, period = CGROUP_V2_CPU_MAX.read_text().split()
-        except Exception:  # no cgroup v2, or a cpu.max that can't be parsed
+        except Exception:  # no cgroup v2, or a cpu.max that can't be parsed  # noqa: BLE001
             quota = CGROUP_V1_CPU_QUOTA.read_text().strip()
             period = CGROUP_V1_CPU_PERIOD.read_text().strip()
         if quota in CGROUP_NO_QUOTA:
             return None
         return max(1, int(quota) // int(period))
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
 
 
 def get_all_punctuation() -> set[str]:
-    return set(
-        chr(i) for i in range(sys.maxunicode) if unicodedata.category(chr(i)).startswith("P")
-    )
+    return {chr(i) for i in range(sys.maxunicode) if unicodedata.category(chr(i)).startswith("P")}
 
 
 def remove_non_alphanumeric(text: str) -> str:

@@ -1,23 +1,23 @@
 import importlib.util
-import os
 import json
+import os
 import platform
 import sys
 import warnings
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from functools import cache, cached_property
 from pathlib import Path
-from typing import Any, Generic, Iterable, Sequence, Type, TypeVar
+from typing import Any, Generic, TypeVar
 
 import numpy as np
 import onnxruntime as ort
-
 from loguru import logger
 from numpy.typing import NDArray
 from tokenizers import Tokenizer
 
 from fastembed.common.onnx_external_data import ONNX_SNAPSHOTS_DIR, link_external_data
-from fastembed.common.types import OnnxProvider, NumpyArray, Device
+from fastembed.common.types import Device, NumpyArray, OnnxProvider
 from fastembed.common.utils import MAX_BATCH_TOKENS, available_cpu_count
 from fastembed.parallel_processor import Worker
 
@@ -110,7 +110,7 @@ def default_intra_op_threads() -> int | None:
             # not os.cpu_count(), which PYTHON_CPU_COUNT lowers to the limit and so hides it
             if limit < os.sysconf(ONLINE_CPUS_SYSCONF):
                 return limit
-    except Exception:  # a failed CPU check must never stop a model from loading
+    except Exception:  # a failed CPU check must never stop a model from loading  # noqa: BLE001, S110
         pass
     return None
 
@@ -126,7 +126,7 @@ def _sysctl_int(name: bytes) -> int | None:
         if libc.sysctlbyname(name, ctypes.byref(value), ctypes.byref(size), None, 0) != 0:
             return None  # e.g. Intel Macs, which have a single performance level
         return value.value if value.value > 0 else None
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -146,7 +146,7 @@ class OnnxModel(Generic[T]):
     _max_batch_tokens: int | None = None
 
     @classmethod
-    def _get_worker_class(cls) -> Type["EmbeddingWorker[T]"]:
+    def _get_worker_class(cls) -> type["EmbeddingWorker[T]"]:
         raise NotImplementedError("Subclasses must implement this method")
 
     def _get_worker_init_kwargs(self) -> dict[str, Any]:
@@ -336,9 +336,9 @@ class OnnxModel(Generic[T]):
             None
         """
         for option in extra_options:
-            assert (
-                option in cls.EXPOSED_SESSION_OPTIONS
-            ), f"{option} is unknown or not exposed (exposed options: {cls.EXPOSED_SESSION_OPTIONS})"
+            assert option in cls.EXPOSED_SESSION_OPTIONS, (
+                f"{option} is unknown or not exposed (exposed options: {cls.EXPOSED_SESSION_OPTIONS})"
+            )
         if "enable_cpu_mem_arena" in extra_options:
             session_options.enable_cpu_mem_arena = extra_options["enable_cpu_mem_arena"]
 
