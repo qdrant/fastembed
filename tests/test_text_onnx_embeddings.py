@@ -1,5 +1,6 @@
 import os
 import platform
+from collections.abc import Iterator
 from contextlib import contextmanager
 
 import numpy as np
@@ -468,18 +469,40 @@ def test_arena_shrinkage_cuda(monkeypatch, extra_options: dict[str, str], expect
         delete_model_cache(model.model._model_dir)
 
 
-def test_arena_shrinkage_once_per_call() -> None:
+def test_arena_shrinkage_once_per_window() -> None:
     model = TextEmbedding("BAAI/bge-small-en-v1.5", providers=["CPUExecutionProvider"])
     run_options = model.model.run_options
     assert run_options is not None
     calls = _record_run_options(model)
 
-    # only the last of the three batches shrinks the arenas
+    # one window of 8 batches holds all three batches, so only the last one shrinks the arenas
     embeddings = list(model.embed(["hello world"] * 5, batch_size=2))
     assert len(embeddings) == 5
     assert calls == [None, None, run_options]
 
-    # a call abandoned before its last batch doesn't stop the next call from shrinking
+    # at batch_size=1 a window holds 8 texts: the last batch of each window shrinks
+    calls.clear()
+    assert len(list(model.embed(["hello world"] * 20, batch_size=1))) == 20
+    assert calls == ([None] * 7 + [run_options]) * 2 + [None] * 3 + [run_options]
+
+    # the shrink comes before the next window's input is read: no reading ahead of the input
+    pulled = 0
+
+    def documents() -> Iterator[str]:
+        nonlocal pulled
+        for _ in range(20):
+            pulled += 1
+            yield "hello world"
+
+    calls.clear()
+    streamed = iter(model.embed(documents(), batch_size=1))
+    for _ in range(8):  # equal texts keep their order, so these need only the first window
+        next(streamed)
+    assert pulled == 8
+    assert calls == [None] * 7 + [run_options]
+    assert len(list(streamed)) == 12
+
+    # a call abandoned in the middle of a window doesn't stop the next call from shrinking
     calls.clear()
     abandoned = iter(model.embed(["hello world"] * 5, batch_size=2))
     next(abandoned)
@@ -490,7 +513,7 @@ def test_arena_shrinkage_once_per_call() -> None:
         delete_model_cache(model.model._model_dir)
 
 
-def test_arena_shrinkage_once_per_call_per_thread() -> None:
+def test_arena_shrinkage_deferred_per_thread() -> None:
     from concurrent.futures import ThreadPoolExecutor
 
     model = TextEmbedding("BAAI/bge-small-en-v1.5", providers=["CPUExecutionProvider"])
@@ -504,6 +527,29 @@ def test_arena_shrinkage_once_per_call_per_thread() -> None:
     # another thread's call isn't deferred by the call this thread hasn't finished
     with ThreadPoolExecutor(1) as executor:
         executor.submit(lambda: list(model.embed(["hello world"]))).result()
+    assert calls == [None, run_options]
+    assert len(list(pending)) == 3
+    assert calls == [None, run_options, run_options]
+    if os.getenv("CI"):
+        delete_model_cache(model.model._model_dir)
+
+
+def test_arena_shrinkage_deferred_for_the_next_run_only() -> None:
+    from fastembed import LateInteractionTextEmbedding
+
+    # ColBERT runs every query on its own, outside the windows of a document call
+    model = LateInteractionTextEmbedding(
+        "answerdotai/answerai-colbert-small-v1", providers=["CPUExecutionProvider"]
+    )
+    run_options = model.model.run_options
+    assert run_options is not None
+    calls = _record_run_options(model)  # type: ignore[arg-type]
+
+    pending = iter(model.embed(["hello world"] * 4, batch_size=2))
+    next(pending)
+    assert calls == [None]
+    # a query between two batches of a paused document call still shrinks the arenas
+    list(model.query_embed("hello world"))
     assert calls == [None, run_options]
     assert len(list(pending)) == 3
     assert calls == [None, run_options, run_options]

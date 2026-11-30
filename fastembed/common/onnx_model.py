@@ -337,34 +337,34 @@ class OnnxModel(Generic[T]):
         # per thread, so that concurrent calls on one model don't defer each other's shrinkage
         return self.__dict__.setdefault("_thread_run_state", threading.local())
 
-    def _shrink_after_last(self, batches: Iterable[B]) -> Iterable[B]:
-        """Yield the batches of a call so that only the last batch's run shrinks the arenas.
+    def _shrink_at_window_ends(self, windows: Iterable[list[B]]) -> Iterable[B]:
+        """Yield the batches of each window so that only a window's last batch shrinks the arenas.
 
-        Shrinking after every batch frees memory that the next batch allocates again, which costs
-        time; after the last batch, the arenas are released just the same. To know which batch is
-        the last, this reads one batch ahead.
+        Without this, every run shrinks the arenas, which frees memory that the next batch
+        allocates again and costs time. A window's input is read before its first batch runs, so
+        its last batch is the last run before fastembed reads more input or the call ends:
+        shrinking there still releases the memory whenever a call ends or waits for input, and
+        needs no reading ahead.
         """
-        iterator = iter(batches)
         try:
-            current = next(iterator)
-        except StopIteration:
-            return
-        # looked up at every batch: a generator can be resumed from another thread
-        try:
-            for upcoming in iterator:
-                self._run_state().defer_shrinkage = True
-                yield current
-                current = upcoming
-            self._run_state().defer_shrinkage = False
-            yield current
+            for window in windows:
+                for i, batch in enumerate(window):
+                    # looked up at every batch: a generator can be resumed from another thread
+                    self._run_state().defer_shrinkage = i < len(window) - 1
+                    yield batch
         finally:
+            # a batch that was yielded but never ran must not defer another call's shrinkage
             self._run_state().defer_shrinkage = False
 
     def _run_model_with_shrinkage(
         self, output_names: list[str] | None, onnx_input: dict[str, Any]
     ) -> list[Any]:
-        defer = not self._shrink_arenas or getattr(self._run_state(), "defer_shrinkage", False)
-        run_options = None if defer else self.run_options
+        # a deferral applies to the next run only, so that a run outside the window, e.g. a query
+        # between two batches of a paused call, still shrinks
+        state = self._run_state()
+        defer = getattr(state, "defer_shrinkage", False)
+        state.defer_shrinkage = False
+        run_options = None if defer or not self._shrink_arenas else self.run_options
         try:
             return self.model.run(output_names, onnx_input, run_options)  # type: ignore[union-attr]
         except InvalidArgument:
@@ -393,7 +393,7 @@ class OnnxModel(Generic[T]):
             )
             logger.warning(
                 f"onnxruntime rejected the memory arena shrink list {';'.join(arenas)}, so "
-                f"fastembed {releases} after each call."
+                f"fastembed {releases}."
             )
             self.run_options = fallback
             return outputs

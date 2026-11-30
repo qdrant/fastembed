@@ -19,6 +19,7 @@ from fastembed.common.utils import (
     available_cpu_count,
     iter_batch,
     iter_length_sorted_batches,
+    iter_length_sorted_windows,
     restore_order,
 )
 from fastembed.parallel_processor import ParallelWorkerPool
@@ -105,8 +106,8 @@ class OnnxCrossEncoderModel(OnnxModel[float]):
             self.load_onnx_model()
         yield from restore_order(
             (indices, self._post_process_onnx_output(self.onnx_embed(query, batch, **kwargs)))
-            for indices, batch in self._shrink_after_last(
-                iter_length_sorted_batches(
+            for indices, batch in self._shrink_at_window_ends(
+                iter_length_sorted_windows(
                     documents,
                     batch_size,
                     lambda doc: self._token_count([(query, doc)]),
@@ -145,8 +146,8 @@ class OnnxCrossEncoderModel(OnnxModel[float]):
                 self.load_onnx_model()
             yield from restore_order(
                 (indices, self._post_process_onnx_output(self.onnx_embed_pairs(batch, **kwargs)))
-                for indices, batch in self._shrink_after_last(
-                    iter_length_sorted_batches(
+                for indices, batch in self._shrink_at_window_ends(
+                    iter_length_sorted_windows(
                         pairs,
                         batch_size,
                         lambda pair: self._token_count([pair]),
