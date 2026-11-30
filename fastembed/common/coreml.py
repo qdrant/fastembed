@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -37,6 +37,7 @@ class CoreMLRunner:
         options: dict[str, Any],
         max_length: int | None = None,
         lengths: Sequence[int] | None = None,
+        cpu_max_tokens: int | None = None,
     ):
         sizes = sorted(set(lengths or COREML_LENGTHS))
         if not all(isinstance(size, int) and size > 0 for size in sizes):
@@ -48,6 +49,7 @@ class CoreMLRunner:
         self.model_path = str(model_path)
         self.cache_dir = Path(cache_dir)
         self.cpu_session = cpu_session
+        self.cpu_max_tokens = cpu_max_tokens
         self.options = options
         self.inputs = cpu_session.get_inputs()
         self.sessions: dict[int, ort.InferenceSession] = {}
@@ -92,19 +94,10 @@ class CoreMLRunner:
     def run(
         self, onnx_input: dict[str, NumpyArray], output_names: list[str] | None = None
     ) -> list[NumpyArray]:
-        rows, width = onnx_input["input_ids"].shape
-        # without a mask the model attends to padding, so only rows can be padded
-        unmasked = "attention_mask" not in onnx_input
-        if rows < COREML_MIN_ROWS or (unmasked and width not in self.lengths):
-            return self.cpu_session.run(output_names, onnx_input)
-        chunks = [
-            self._run_chunk(
-                {name: value[start : start + COREML_ROWS] for name, value in onnx_input.items()},
-                output_names,
-            )
-            for start in range(0, rows, COREML_ROWS)
-        ]
-        return [cast(NumpyArray, np.concatenate(outputs)) for outputs in zip(*chunks)]
+        return self._concat(
+            self._run_chunk(self._rows(onnx_input, start, COREML_ROWS), output_names)
+            for start in range(0, onnx_input["input_ids"].shape[0], COREML_ROWS)
+        )
 
     def _run_chunk(
         self, chunk: dict[str, NumpyArray], output_names: list[str] | None
@@ -113,8 +106,9 @@ class CoreMLRunner:
         mask = chunk.get("attention_mask")
         used = width if mask is None else int(np.flatnonzero(mask.any(axis=0)).max(initial=0)) + 1
         length = next((size for size in self.lengths if size >= used), None)
-        if length is None:
-            return self.cpu_session.run(output_names, chunk)
+        # without a mask the model attends to padding, so only rows can be padded
+        if rows < COREML_MIN_ROWS or length is None or (mask is None and length != width):
+            return self._run_cpu(chunk, output_names)
 
         feed = {
             name: np.pad(value[:, :used], ((0, COREML_ROWS - rows), (0, length - used)))
@@ -129,3 +123,22 @@ class CoreMLRunner:
                 output = restored
             outputs.append(output)
         return outputs
+
+    def _run_cpu(
+        self, chunk: dict[str, NumpyArray], output_names: list[str] | None
+    ) -> list[NumpyArray]:
+        rows, width = chunk["input_ids"].shape
+        # keep long texts within the CPU's token budget, as batching does without CoreML
+        step = rows if self.cpu_max_tokens is None else max(1, self.cpu_max_tokens // width)
+        return self._concat(
+            self.cpu_session.run(output_names, self._rows(chunk, start, step))
+            for start in range(0, rows, step)
+        )
+
+    @staticmethod
+    def _rows(batch: dict[str, NumpyArray], start: int, count: int) -> dict[str, NumpyArray]:
+        return {name: value[start : start + count] for name, value in batch.items()}
+
+    @staticmethod
+    def _concat(parts: Iterable[list[NumpyArray]]) -> list[NumpyArray]:
+        return [cast(NumpyArray, np.concatenate(outputs)) for outputs in zip(*parts)]

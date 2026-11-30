@@ -392,6 +392,12 @@ class OnnxTextEmbedding(TextEmbeddingBase, OnnxTextModel[NumpyArray]):
             return None
         return super()._batch_token_budget()
 
+    def _get_worker_init_kwargs(self) -> dict[str, Any]:
+        kwargs = super()._get_worker_init_kwargs()
+        if self._coreml_lengths is not None:
+            kwargs["coreml_lengths"] = self._coreml_lengths
+        return kwargs
+
     def _run_session(
         self, onnx_input: dict[str, Any], onnx_output_names: list[str] | None = None
     ) -> list[NumpyArray]:
@@ -445,6 +451,7 @@ class OnnxTextEmbedding(TextEmbeddingBase, OnnxTextModel[NumpyArray]):
             options=coreml_options(self.providers),  # type: ignore[arg-type]
             max_length=(self.tokenizer.truncation or {}).get("max_length"),
             lengths=self._coreml_lengths,
+            cpu_max_tokens=super()._batch_token_budget(),
         )
 
     def warmup(self, lengths: Sequence[int] | None = None) -> None:
