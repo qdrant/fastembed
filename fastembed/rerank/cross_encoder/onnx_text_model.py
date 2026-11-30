@@ -100,12 +100,14 @@ class OnnxCrossEncoderModel(OnnxModel[float]):
             self.load_onnx_model()
         yield from restore_order(
             (indices, self._post_process_onnx_output(self.onnx_embed(query, batch, **kwargs)))
-            for indices, batch in iter_length_sorted_batches(
-                documents,
-                batch_size,
-                lambda doc: self._token_count([(query, doc)]),
-                max_batch_tokens=self._batch_token_budget(),
-                attention_heads=self._attention_heads,
+            for indices, batch in self._shrink_after_last(
+                iter_length_sorted_batches(
+                    documents,
+                    batch_size,
+                    lambda doc: self._token_count([(query, doc)]),
+                    max_batch_tokens=self._batch_token_budget(),
+                    attention_heads=self._attention_heads,
+                )
             )
         )
 
@@ -139,12 +141,14 @@ class OnnxCrossEncoderModel(OnnxModel[float]):
                 self.load_onnx_model()
             yield from restore_order(
                 (indices, self._post_process_onnx_output(self.onnx_embed_pairs(batch, **kwargs)))
-                for indices, batch in iter_length_sorted_batches(
-                    pairs,
-                    batch_size,
-                    lambda pair: self._token_count([pair]),
-                    max_batch_tokens=self._batch_token_budget(),
-                    attention_heads=self._attention_heads,
+                for indices, batch in self._shrink_after_last(
+                    iter_length_sorted_batches(
+                        pairs,
+                        batch_size,
+                        lambda pair: self._token_count([pair]),
+                        max_batch_tokens=self._batch_token_budget(),
+                        attention_heads=self._attention_heads,
+                    )
                 )
             )
         else:

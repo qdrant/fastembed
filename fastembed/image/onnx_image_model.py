@@ -123,7 +123,7 @@ class OnnxImageModel(OnnxModel[T]):
             if not hasattr(self, "model") or self.model is None:
                 self.load_onnx_model()
 
-            for batch in iter_batch(images, batch_size):
+            for batch in self._shrink_after_last(iter_batch(images, batch_size)):
                 yield from self._post_process_onnx_output(self.onnx_embed(batch), **kwargs)
         else:
             if parallel == 0:

@@ -154,7 +154,7 @@ class OnnxMultimodalModel(OnnxModel[T]):
         if parallel is None or is_small:
             if not hasattr(self, "model") or self.model is None:
                 self.load_onnx_model()
-            for batch in iter_batch(documents, batch_size):
+            for batch in self._shrink_after_last(iter_batch(documents, batch_size)):
                 yield from self._post_process_onnx_text_output(self.onnx_embed_text(batch))
         else:
             if parallel == 0:
@@ -227,7 +227,7 @@ class OnnxMultimodalModel(OnnxModel[T]):
             if not hasattr(self, "model") or self.model is None:
                 self.load_onnx_model()
 
-            for batch in iter_batch(images, batch_size):
+            for batch in self._shrink_after_last(iter_batch(images, batch_size)):
                 yield from self._post_process_onnx_image_output(self.onnx_embed_image(batch))
         else:
             if parallel == 0:

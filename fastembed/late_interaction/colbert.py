@@ -304,7 +304,7 @@ class Colbert(LateInteractionTextEmbeddingBase, OnnxTextModel[NumpyArray]):
         if not hasattr(self, "model") or self.model is None:
             self.load_onnx_model()
 
-        for text in query:
+        for text in self._shrink_after_last(query):
             yield from self._post_process_onnx_output(
                 self.onnx_embed([text], is_doc=False), is_doc=False
             )

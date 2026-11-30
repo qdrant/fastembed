@@ -155,12 +155,14 @@ class OnnxTextModel(OnnxModel[T]):
                     indices,
                     self._post_process_onnx_output(self.onnx_embed(batch, **kwargs), **kwargs),
                 )
-                for indices, batch in iter_length_sorted_batches(
-                    documents,
-                    batch_size,
-                    self._token_count,
-                    max_batch_tokens=self._batch_token_budget(),
-                    attention_heads=self._attention_heads,
+                for indices, batch in self._shrink_after_last(
+                    iter_length_sorted_batches(
+                        documents,
+                        batch_size,
+                        self._token_count,
+                        max_batch_tokens=self._batch_token_budget(),
+                        attention_heads=self._attention_heads,
+                    )
                 )
             )
         else:

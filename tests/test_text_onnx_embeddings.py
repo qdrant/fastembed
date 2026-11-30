@@ -468,6 +468,70 @@ def test_arena_shrinkage_cuda(monkeypatch, extra_options: dict[str, str], expect
         delete_model_cache(model.model._model_dir)
 
 
+def test_arena_shrinkage_once_per_call() -> None:
+    model = TextEmbedding("BAAI/bge-small-en-v1.5", providers=["CPUExecutionProvider"])
+    run_options = model.model.run_options
+    assert run_options is not None
+    calls = _record_run_options(model)
+
+    # only the last of the three batches shrinks the arenas
+    embeddings = list(model.embed(["hello world"] * 5, batch_size=2))
+    assert len(embeddings) == 5
+    assert calls == [None, None, run_options]
+
+    # a call abandoned before its last batch doesn't stop the next call from shrinking
+    calls.clear()
+    abandoned = iter(model.embed(["hello world"] * 5, batch_size=2))
+    next(abandoned)
+    abandoned.close()  # type: ignore[attr-defined]
+    list(model.query_embed("hello world"))
+    assert calls == [None, run_options]
+    if os.getenv("CI"):
+        delete_model_cache(model.model._model_dir)
+
+
+def test_arena_shrinkage_once_per_call_per_thread() -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    model = TextEmbedding("BAAI/bge-small-en-v1.5", providers=["CPUExecutionProvider"])
+    run_options = model.model.run_options
+    calls = _record_run_options(model)
+
+    # equal texts keep their order, so the first embedding needs only the first batch
+    pending = iter(model.embed(["hello world"] * 4, batch_size=2))
+    next(pending)
+    assert calls == [None]
+    # another thread's call isn't deferred by the call this thread hasn't finished
+    with ThreadPoolExecutor(1) as executor:
+        executor.submit(lambda: list(model.embed(["hello world"]))).result()
+    assert calls == [None, run_options]
+    assert len(list(pending)) == 3
+    assert calls == [None, run_options, run_options]
+    if os.getenv("CI"):
+        delete_model_cache(model.model._model_dir)
+
+
+def test_arena_shrinkage_skipped_in_workers() -> None:
+    from fastembed.common.utils import define_cache_dir
+    from fastembed.text.onnx_embedding import OnnxTextEmbeddingWorker
+
+    # a parallel worker stops at the end of its call, which frees its memory anyway
+    worker = OnnxTextEmbeddingWorker("BAAI/bge-small-en-v1.5", str(define_cache_dir()))
+    assert worker.model.run_options is not None
+    session_run = worker.model.model.run
+    calls = []
+
+    def run(output_names, input_feed, run_options=None):  # type: ignore[no-untyped-def]
+        calls.append(run_options)
+        return session_run(output_names, input_feed, run_options)
+
+    worker.model.model.run = run
+    assert len(list(worker.process([(0, ["hello world"]), (1, ["hello world"])]))) == 2
+    assert calls == [None, None]
+    if os.getenv("CI"):
+        delete_model_cache(worker.model._model_dir)
+
+
 def test_quantized_model_reports_onnxruntime_requirement(monkeypatch) -> None:
     """Old onnxruntime only implements 4-bit MatMulNBits, the error should say so."""
     monkeypatch.setattr(

@@ -3,6 +3,7 @@ import os
 import json
 import platform
 import sys
+import threading
 import warnings
 from dataclasses import dataclass
 from functools import cache, cached_property
@@ -30,6 +31,8 @@ if os.environ.get("ORT_DISABLE_TELEMETRY", "1").lower() not in ("0", "false") an
 
 # Holds type of the embedding result
 T = TypeVar("T")
+# A batch of model inputs
+B = TypeVar("B")
 
 _SHRINKAGE_KEY = "memory.enable_memory_arena_shrinkage"
 
@@ -102,6 +105,8 @@ class OnnxModel(Generic[T]):
     # the `max_batch_tokens` model option, see `_batch_token_budget`
     _max_batch_tokens: int | None = None
     run_options: ort.RunOptions | None = None
+    # False in parallel workers: a worker stops at the end of its call, which frees all its memory
+    _shrink_arenas: bool = True
 
     @classmethod
     def _get_worker_class(cls) -> Type["EmbeddingWorker[T]"]:
@@ -213,7 +218,9 @@ class OnnxModel(Generic[T]):
 
         so = ort.SessionOptions()
         so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-        # onnxruntime can reuse the memory pattern of a larger input shape, and then shrinkage can fail to release that memory.
+        # onnxruntime plans and caches a memory layout for every new input shape, but fastembed's
+        # shapes change with almost every batch (padded text lengths, a shorter last batch), so
+        # the plans are rarely reused and only make the memory arenas grow.
         so.enable_mem_pattern = False
 
         if threads is not None:
@@ -278,10 +285,38 @@ class OnnxModel(Generic[T]):
         run_options.add_run_config_entry(_SHRINKAGE_KEY, ";".join(arenas))
         return run_options
 
+    def _run_state(self) -> threading.local:
+        # per thread, so that concurrent calls on one model don't defer each other's shrinkage
+        return self.__dict__.setdefault("_thread_run_state", threading.local())
+
+    def _shrink_after_last(self, batches: Iterable[B]) -> Iterable[B]:
+        """Yield the batches of a call so that only the last batch's run shrinks the arenas.
+
+        Shrinking after every batch frees memory that the next batch allocates again, which costs
+        time; after the last batch, the arenas are released just the same. To know which batch is
+        the last, this reads one batch ahead.
+        """
+        iterator = iter(batches)
+        try:
+            current = next(iterator)
+        except StopIteration:
+            return
+        # looked up at every batch: a generator can be resumed from another thread
+        try:
+            for upcoming in iterator:
+                self._run_state().defer_shrinkage = True
+                yield current
+                current = upcoming
+            self._run_state().defer_shrinkage = False
+            yield current
+        finally:
+            self._run_state().defer_shrinkage = False
+
     def _run_model_with_shrinkage(
         self, output_names: list[str] | None, onnx_input: dict[str, Any]
     ) -> list[Any]:
-        run_options = self.run_options
+        defer = not self._shrink_arenas or getattr(self._run_state(), "defer_shrinkage", False)
+        run_options = None if defer else self.run_options
         try:
             return self.model.run(output_names, onnx_input, run_options)  # type: ignore[union-attr]
         except InvalidArgument:
@@ -303,10 +338,14 @@ class OnnxModel(Generic[T]):
                     raise
                 accepted, fallback = [], None
                 outputs = self.model.run(output_names, onnx_input)  # type: ignore[union-attr]
+            releases = (
+                f"releases arena memory only for {';'.join(accepted)}"
+                if accepted
+                else "doesn't release arena memory"
+            )
             logger.warning(
                 f"onnxruntime rejected the memory arena shrink list {';'.join(arenas)}, so "
-                "fastembed releases arena memory after each run only for "
-                f"{';'.join(accepted) or 'no arena'}."
+                f"fastembed {releases} after each call."
             )
             self.run_options = fallback
             return outputs
@@ -382,6 +421,7 @@ class EmbeddingWorker(Worker, Generic[T]):
         **kwargs: Any,
     ):
         self.model = self.init_embedding(model_name, cache_dir, **kwargs)
+        self.model._shrink_arenas = False
 
     @classmethod
     def start(cls, model_name: str, cache_dir: str, **kwargs: Any) -> "EmbeddingWorker[T]":
