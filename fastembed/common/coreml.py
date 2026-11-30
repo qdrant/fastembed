@@ -111,7 +111,7 @@ class CoreMLRunner:
     ) -> list[NumpyArray]:
         rows, width = chunk["input_ids"].shape
         mask = chunk.get("attention_mask")
-        used = width if mask is None else int(mask.any(axis=0).nonzero()[0].max(initial=0)) + 1
+        used = width if mask is None else int(np.flatnonzero(mask.any(axis=0)).max(initial=0)) + 1
         length = next((size for size in self.lengths if size >= used), None)
         if length is None:
             return self.cpu_session.run(output_names, chunk)
