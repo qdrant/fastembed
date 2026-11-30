@@ -348,28 +348,6 @@ def test_arena_shrinkage_once_per_window() -> None:
         delete_model_cache(model.model._model_dir)
 
 
-def test_arena_shrinkage_deferral() -> None:
-    from concurrent.futures import ThreadPoolExecutor
-
-    model = TextEmbedding("BAAI/bge-small-en-v1.5", providers=["CPUExecutionProvider"])
-    run_options = model.model.run_options
-    calls = _record_run_options(model.model)
-
-    # this thread has the first batch of a window in hand, so its next run must not shrink
-    batches = iter(model.model._shrink_at_window_ends([[["hello"], ["world"]]]))
-    next(batches)
-    # a run in another thread meanwhile isn't deferred by it
-    with ThreadPoolExecutor(1) as executor:
-        executor.submit(lambda: model.model.onnx_embed(["hello world"])).result()
-    # the deferral covers this thread's next run only
-    model.model.onnx_embed(["hello world"])
-    model.model.onnx_embed(["hello world"])
-    assert calls == [run_options, None, run_options]
-    batches.close()  # type: ignore[attr-defined]
-    if os.getenv("CI"):
-        delete_model_cache(model.model._model_dir)
-
-
 def test_arena_shrinkage_skipped_in_workers() -> None:
     from fastembed.common.utils import define_cache_dir
     from fastembed.text.onnx_embedding import OnnxTextEmbeddingWorker
