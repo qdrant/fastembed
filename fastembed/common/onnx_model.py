@@ -20,7 +20,12 @@ from tokenizers import Tokenizer
 
 from fastembed.common.onnx_external_data import ONNX_SNAPSHOTS_DIR, link_external_data
 from fastembed.common.types import Device, NumpyArray, OnnxProvider
-from fastembed.common.utils import MAX_BATCH_TOKENS, available_cpu_count
+from fastembed.common.utils import (
+    MAX_BATCH_TOKENS,
+    allowed_core_count,
+    available_core_count,
+    available_cpu_count,
+)
 from fastembed.parallel_processor import Worker
 
 # onnxruntime imported before fastembed: stop telemetry for the sessions created here.
@@ -102,9 +107,11 @@ def default_intra_op_threads() -> int | None:
     On Apple silicon onnxruntime starts a thread for every two cores, which leaves performance
     cores idle, and a thread on every core is no faster, since the performance cores then wait
     for the efficiency cores at every operator. A thread per performance core beats both, up to
-    Python 3.13's PYTHON_CPU_COUNT override. On Linux onnxruntime counts the host's cores,
-    ignoring a CPU quota, an affinity mask such as a container's cpuset, and PYTHON_CPU_COUNT, so
-    the threads follow the CPUs the process may use instead.
+    Python 3.13's PYTHON_CPU_COUNT override. On Linux onnxruntime starts a thread per core of the
+    host and pins each to a core, ignoring a CPU quota, an affinity mask such as a container's
+    cpuset, and PYTHON_CPU_COUNT. The threads follow the CPUs the process may use instead, one per
+    core, and are set even without a limit, which leaves them unpinned: the same count unpinned ran
+    as fast or faster than onnxruntime's pinned threads, and more steadily.
     """
     try:
         if sys.platform == "darwin":
@@ -112,10 +119,12 @@ def default_intra_op_threads() -> int | None:
             # macOS has no quota or affinity mask, so this cap only matters with PYTHON_CPU_COUNT
             return None if cores is None else min(cores, available_cpu_count())
         if sys.platform.startswith("linux"):
-            limit = available_cpu_count()
             # not os.cpu_count(), which PYTHON_CPU_COUNT lowers to the limit and so hides it
-            if limit < os.sysconf(ONLINE_CPUS_SYSCONF):
-                return limit
+            limited = available_cpu_count() < os.sysconf(ONLINE_CPUS_SYSCONF)
+            # without a core count only under a limit: every CPU would double onnxruntime's
+            # threads on a host with hyperthreads
+            if limited or allowed_core_count() is not None:
+                return available_core_count()
     except Exception:  # a failed CPU check must never stop a model from loading  # noqa: BLE001, S110
         pass
     return None

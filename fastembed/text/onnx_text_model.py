@@ -12,7 +12,7 @@ from fastembed.common.onnx_model import EmbeddingWorker, OnnxModel, OnnxOutputCo
 from fastembed.common.preprocessor_utils import load_tokenizer
 from fastembed.common.types import Device, NumpyArray, OnnxProvider
 from fastembed.common.utils import (
-    available_cpu_count,
+    available_core_count,
     iter_batch,
     iter_length_sorted_batches,
     iter_length_sorted_windows,
@@ -172,7 +172,7 @@ class OnnxTextModel(OnnxModel[T]):
             )
         else:
             if parallel == 0:
-                parallel = available_cpu_count()
+                parallel = available_core_count()
 
             start_method = "forkserver" if "forkserver" in get_all_start_methods() else "spawn"
             params = {
