@@ -79,6 +79,34 @@ def test_order_and_values_match_existing_serial_path():
     assert serial == concurrent == list(range(20))
 
 
+def test_concurrent_workers_actually_overlap():
+    """Require a second inference batch to start before the first finishes."""
+    first_running = threading.Event()
+    second_running = threading.Event()
+    call_lock = threading.Lock()
+    calls_started = 0
+
+    class ConcurrentProbeModel(DummyModel):
+        def onnx_embed(self, documents, **kwargs):
+            nonlocal calls_started
+            with call_lock:
+                calls_started += 1
+                order = calls_started
+            if order == 1:
+                first_running.set()
+                if not second_running.wait(timeout=5):
+                    raise AssertionError("a second inference batch failed to start concurrently")
+            elif order == 2:
+                second_running.set()
+            return super().onnx_embed(documents, **kwargs)
+
+    docs = [str(i) for i in range(12)]
+    assert encode(
+        ConcurrentProbeModel(), docs, inference_workers=2, batch_size=2
+    ) == list(range(12))
+    assert first_running.is_set() and second_running.is_set()
+
+
 def test_generator_is_bounded_and_lazy():
     state = {"consumed": 0}
 
