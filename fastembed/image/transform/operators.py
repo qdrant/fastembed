@@ -128,6 +128,9 @@ class ResizeAndPad(Transform):
             resized = image.resize(
                 (max(1, round(width / ratio)), max(1, round(height / ratio))), self.resample
             )
+            if resized.size == (self.size, self.size):
+                result.append(resized)
+                continue
             left = (self.size - resized.width) // 2
             top = (self.size - resized.height) // 2
             channels = len(resized.getbands())

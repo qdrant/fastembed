@@ -325,3 +325,32 @@ def test_jina_shortest_keeps_existing_rgba_conversion_order(explicit_mode: bool)
 
     expected = image.convert("RGB").resize((8, 4), Image.Resampling.BILINEAR).crop((2, 0, 6, 4))
     np.testing.assert_array_equal(result, np.asarray(expected).transpose(2, 0, 1))
+
+
+@pytest.mark.parametrize("edge", [2, 4, 8])
+def test_jina_longest_does_not_read_unused_fill_color(edge: int) -> None:
+    processor = Compose.from_config(
+        {
+            "image_processor_type": "JinaCLIPImageProcessor",
+            "resize_mode": "longest",
+            "size": 4,
+            "fill_color": [12, 24, 36],
+            "interpolation": "bilinear",
+            "do_rescale": False,
+        }
+    )
+
+    result = np.stack(
+        processor(
+            [
+                Image.new("RGBA", (edge, edge), (50, 100, 150, 255)),
+                Image.new("RGB", (8, 2), (80, 130, 190)),
+            ]
+        )
+    )
+
+    expected = np.empty((2, 3, 4, 4), dtype=np.uint8)
+    expected[0] = np.array([50, 100, 150])[:, None, None]
+    expected[1] = np.array([12, 24, 36])[:, None, None]
+    expected[1, :, 1] = np.array([80, 130, 190])[:, None]
+    np.testing.assert_array_equal(result, expected)
