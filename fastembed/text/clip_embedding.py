@@ -3,7 +3,7 @@ from typing import Any, Iterable, Type
 from fastembed.common.types import NumpyArray
 from fastembed.common.onnx_model import OnnxOutputContext
 from fastembed.text.onnx_embedding import OnnxTextEmbedding, OnnxTextEmbeddingWorker
-from fastembed.common.model_description import DenseModelDescription, ModelSource
+from fastembed.common.model_description import CoreMLModel, DenseModelDescription, ModelSource
 
 supported_clip_models: list[DenseModelDescription] = [
     DenseModelDescription(
@@ -17,6 +17,7 @@ supported_clip_models: list[DenseModelDescription] = [
         size_in_GB=0.25,
         sources=ModelSource(hf="Qdrant/clip-ViT-B-32-text"),
         model_file="model.onnx",
+        coreml=CoreMLModel(),
     ),
 ]
 

@@ -6,7 +6,7 @@ from fastembed.common.onnx_model import OnnxOutputContext
 from fastembed.common.utils import normalize
 from fastembed.text.onnx_embedding import OnnxTextEmbedding, OnnxTextEmbeddingWorker
 from fastembed.text.pooled_embedding import PooledEmbedding
-from fastembed.common.model_description import DenseModelDescription, ModelSource
+from fastembed.common.model_description import CoreMLModel, DenseModelDescription, ModelSource
 
 supported_pooled_normalized_models: list[DenseModelDescription] = [
     DenseModelDescription(
@@ -23,6 +23,7 @@ supported_pooled_normalized_models: list[DenseModelDescription] = [
             _deprecated_tar_struct=True,
         ),
         model_file="model.onnx",
+        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="jinaai/jina-embeddings-v2-base-en",
@@ -35,6 +36,7 @@ supported_pooled_normalized_models: list[DenseModelDescription] = [
         size_in_GB=0.52,
         sources=ModelSource(hf="Xenova/jina-embeddings-v2-base-en"),
         model_file="onnx/model.onnx",
+        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="jinaai/jina-embeddings-v2-small-en",
@@ -47,6 +49,7 @@ supported_pooled_normalized_models: list[DenseModelDescription] = [
         size_in_GB=0.12,
         sources=ModelSource(hf="Xenova/jina-embeddings-v2-small-en"),
         model_file="onnx/model.onnx",
+        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="jinaai/jina-embeddings-v2-base-de",
@@ -59,6 +62,7 @@ supported_pooled_normalized_models: list[DenseModelDescription] = [
         size_in_GB=0.64,
         sources=ModelSource(hf="jinaai/jina-embeddings-v2-base-de"),
         model_file="onnx/model.onnx",
+        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="jinaai/jina-embeddings-v2-base-code",
@@ -71,6 +75,7 @@ supported_pooled_normalized_models: list[DenseModelDescription] = [
         size_in_GB=0.64,
         sources=ModelSource(hf="jinaai/jina-embeddings-v2-base-code"),
         model_file="onnx/model.onnx",
+        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="jinaai/jina-embeddings-v2-base-zh",
@@ -83,6 +88,7 @@ supported_pooled_normalized_models: list[DenseModelDescription] = [
         size_in_GB=0.64,
         sources=ModelSource(hf="jinaai/jina-embeddings-v2-base-zh"),
         model_file="onnx/model.onnx",
+        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="jinaai/jina-embeddings-v2-base-es",
@@ -95,6 +101,7 @@ supported_pooled_normalized_models: list[DenseModelDescription] = [
         size_in_GB=0.64,
         sources=ModelSource(hf="jinaai/jina-embeddings-v2-base-es"),
         model_file="onnx/model.onnx",
+        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="thenlper/gte-base",
@@ -107,6 +114,7 @@ supported_pooled_normalized_models: list[DenseModelDescription] = [
         size_in_GB=0.44,
         sources=ModelSource(hf="thenlper/gte-base"),
         model_file="onnx/model.onnx",
+        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="thenlper/gte-large",
@@ -119,6 +127,7 @@ supported_pooled_normalized_models: list[DenseModelDescription] = [
         size_in_GB=1.20,
         sources=ModelSource(hf="Qdrant/gte-large-onnx"),
         model_file="model.onnx",
+        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="Qdrant/constella-nano",
@@ -132,6 +141,7 @@ supported_pooled_normalized_models: list[DenseModelDescription] = [
         size_in_GB=0.14,
         sources=ModelSource(hf="Qdrant/constella-nano"),
         model_file="model.onnx",
+        coreml=CoreMLModel(),
     ),
 ]
 

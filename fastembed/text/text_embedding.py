@@ -125,6 +125,8 @@ class TextEmbedding(TextEmbeddingBase):
                     2048, 0 turns the limit off.
                 mmap (bool): For static models (minishlab potion), whether to memory-map the
                     embedding matrix instead of reading it into memory. Defaults to False.
+                coreml_lengths (Sequence[int]): For CoreML, the token lengths to compile.
+                    Longer texts run on the CPU. Defaults to (64, 128, 256, 384, 512).
         """
         super().__init__(model_name, cache_dir, threads, **kwargs)
         if model_name.lower() == "jinaai/jina-embeddings-v2-base-de":
@@ -237,6 +239,10 @@ class TextEmbedding(TextEmbeddingBase):
         """
         # This is model-specific, so that different models can have specialized implementations
         yield from self.model.passage_embed(texts, **kwargs)
+
+    def warmup(self, lengths: Sequence[int] | None = None) -> None:
+        """Loads the model and, for CoreML, compiles `lengths` (all by default) up front."""
+        self.model.warmup(lengths)
 
     def token_count(
         self, texts: str | Iterable[str], batch_size: int = 1024, **kwargs: Any

@@ -1,6 +1,11 @@
+import warnings
+from dataclasses import replace
+from pathlib import Path
 from typing import Any, Iterable, Sequence, Type
 
-from fastembed.common.model_description import DenseModelDescription, ModelSource
+from fastembed.common.coreml import CoreMLRunner, coreml_options, requests_coreml
+from fastembed.common.model_description import CoreMLModel, DenseModelDescription, ModelSource
+from fastembed.common.onnx_external_data import link_external_data
 from fastembed.common.onnx_model import OnnxOutputContext
 from fastembed.common.types import Device, NumpyArray, OnnxProvider
 from fastembed.common.utils import define_cache_dir, normalize
@@ -22,6 +27,9 @@ supported_onnx_models: list[DenseModelDescription] = [
             _deprecated_tar_struct=True,
         ),
         model_file="model_optimized.onnx",
+        coreml=CoreMLModel(
+            sources=ModelSource(hf="BAAI/bge-base-en"), model_file="onnx/model.onnx"
+        ),
     ),
     DenseModelDescription(
         model="BAAI/bge-base-en-v1.5",
@@ -37,6 +45,9 @@ supported_onnx_models: list[DenseModelDescription] = [
             _deprecated_tar_struct=True,
         ),
         model_file="model_optimized.onnx",
+        coreml=CoreMLModel(
+            sources=ModelSource(hf="BAAI/bge-base-en-v1.5"), model_file="onnx/model.onnx"
+        ),
     ),
     DenseModelDescription(
         model="BAAI/bge-large-en-v1.5",
@@ -49,6 +60,7 @@ supported_onnx_models: list[DenseModelDescription] = [
         size_in_GB=1.20,
         sources=ModelSource(hf="Qdrant/bge-large-en-v1.5-onnx"),
         model_file="model.onnx",
+        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="BAAI/bge-small-en",
@@ -64,6 +76,9 @@ supported_onnx_models: list[DenseModelDescription] = [
             _deprecated_tar_struct=True,
         ),
         model_file="model_optimized.onnx",
+        coreml=CoreMLModel(
+            sources=ModelSource(hf="Xenova/bge-small-en"), model_file="onnx/model.onnx"
+        ),
     ),
     DenseModelDescription(
         model="BAAI/bge-small-en-v1.5",
@@ -76,6 +91,9 @@ supported_onnx_models: list[DenseModelDescription] = [
         size_in_GB=0.067,
         sources=ModelSource(hf="Qdrant/bge-small-en-v1.5-onnx-Q"),
         model_file="model_optimized.onnx",
+        coreml=CoreMLModel(
+            sources=ModelSource(hf="BAAI/bge-small-en-v1.5"), model_file="onnx/model.onnx"
+        ),
     ),
     DenseModelDescription(
         model="BAAI/bge-small-zh-v1.5",
@@ -91,6 +109,9 @@ supported_onnx_models: list[DenseModelDescription] = [
             _deprecated_tar_struct=True,
         ),
         model_file="model_optimized.onnx",
+        coreml=CoreMLModel(
+            sources=ModelSource(hf="Xenova/bge-small-zh-v1.5"), model_file="onnx/model.onnx"
+        ),
     ),
     DenseModelDescription(
         model="mixedbread-ai/mxbai-embed-large-v1",
@@ -103,6 +124,7 @@ supported_onnx_models: list[DenseModelDescription] = [
         size_in_GB=0.64,
         sources=ModelSource(hf="mixedbread-ai/mxbai-embed-large-v1"),
         model_file="onnx/model.onnx",
+        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="snowflake/snowflake-arctic-embed-xs",
@@ -115,6 +137,7 @@ supported_onnx_models: list[DenseModelDescription] = [
         size_in_GB=0.09,
         sources=ModelSource(hf="Snowflake/snowflake-arctic-embed-xs"),
         model_file="onnx/model.onnx",
+        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="snowflake/snowflake-arctic-embed-s",
@@ -127,6 +150,7 @@ supported_onnx_models: list[DenseModelDescription] = [
         size_in_GB=0.13,
         sources=ModelSource(hf="Snowflake/snowflake-arctic-embed-s"),
         model_file="onnx/model.onnx",
+        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="snowflake/snowflake-arctic-embed-m",
@@ -139,6 +163,7 @@ supported_onnx_models: list[DenseModelDescription] = [
         size_in_GB=0.43,
         sources=ModelSource(hf="Snowflake/snowflake-arctic-embed-m"),
         model_file="onnx/model.onnx",
+        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="snowflake/snowflake-arctic-embed-m-long",
@@ -163,6 +188,7 @@ supported_onnx_models: list[DenseModelDescription] = [
         size_in_GB=1.02,
         sources=ModelSource(hf="Snowflake/snowflake-arctic-embed-l"),
         model_file="onnx/model.onnx",
+        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="jinaai/jina-clip-v1",
@@ -194,6 +220,10 @@ supported_onnx_models: list[DenseModelDescription] = [
 
 class OnnxTextEmbedding(TextEmbeddingBase, OnnxTextModel[NumpyArray]):
     """Implementation of the Flag Embedding model."""
+
+    _coreml_dir: Path | None = None
+    _coreml_runner: CoreMLRunner | None = None
+    _coreml_lengths: Sequence[int] | None = None
 
     @classmethod
     def _list_supported_models(cls) -> list[DenseModelDescription]:
@@ -245,6 +275,7 @@ class OnnxTextEmbedding(TextEmbeddingBase, OnnxTextModel[NumpyArray]):
         self.lazy_load = lazy_load
         self._extra_session_options = self._select_exposed_session_options(kwargs)
         self._max_batch_tokens = self._select_max_batch_tokens(kwargs)
+        self._coreml_lengths = kwargs.get("coreml_lengths")
         # List of device ids, that can be used for data parallel processing in workers
         self.device_ids = device_ids
         self.cuda = cuda
@@ -265,9 +296,32 @@ class OnnxTextEmbedding(TextEmbeddingBase, OnnxTextModel[NumpyArray]):
             local_files_only=self._local_files_only,
             specific_model_path=self._specific_model_path,
         )
+        self._coreml_dir = self._download_coreml_model()
 
         if not self.lazy_load:
             self.load_onnx_model()
+
+    def _download_coreml_model(self) -> Path | None:
+        if not requests_coreml(self.providers) or self._specific_model_path:
+            return None
+        coreml = self.model_description.coreml
+        if coreml is None:
+            warnings.warn(
+                f"{self.model_name} has no CoreML support, CoreML may run it slower than the CPU",
+                stacklevel=3,
+            )
+            return None
+        if coreml.sources is None:
+            return self._model_dir
+        export = replace(
+            self.model_description,
+            sources=coreml.sources,
+            model_file=coreml.model_file or self.model_description.model_file,
+            additional_files=[],
+        )
+        return self.download_model(
+            export, str(self.cache_dir), local_files_only=self._local_files_only
+        )
 
     def embed(
         self,
@@ -331,7 +385,28 @@ class OnnxTextEmbedding(TextEmbeddingBase, OnnxTextModel[NumpyArray]):
             raise ValueError(f"Unsupported embedding shape: {embeddings.shape}")
         return normalize(processed_embeddings)
 
+    def _batch_token_budget(self) -> int | None:
+        # CoreML pads batches to fixed shapes, smaller batches would only waste them
+        if self._coreml_dir is not None:
+            return None
+        return super()._batch_token_budget()
+
+    def _run_session(
+        self, onnx_input: dict[str, Any], onnx_output_names: list[str] | None = None
+    ) -> list[NumpyArray]:
+        if self._coreml_runner is not None:
+            return self._coreml_runner.run(onnx_input, onnx_output_names)
+        return self.model.run(onnx_output_names, onnx_input)  # type: ignore[union-attr]
+
+    def _run_model(
+        self, onnx_input: dict[str, Any], onnx_output_names: list[str] | None = None
+    ) -> NumpyArray:
+        return self._run_session(onnx_input, onnx_output_names)[0]
+
     def load_onnx_model(self) -> None:
+        if self._coreml_dir is not None:
+            self._load_coreml_model(self._coreml_dir)
+            return
         self._load_onnx_model(
             model_dir=self._model_dir,
             model_file=self.model_description.model_file,
@@ -342,6 +417,40 @@ class OnnxTextEmbedding(TextEmbeddingBase, OnnxTextModel[NumpyArray]):
             extra_session_options=self._extra_session_options,
             additional_files=self.model_description.additional_files,
         )
+
+    def _load_coreml_model(self, model_dir: Path) -> None:
+        coreml = self.model_description.coreml
+        assert coreml is not None
+        model_file = coreml.model_file or self.model_description.model_file
+        additional_files = [] if coreml.sources else self.model_description.additional_files
+        # the CPU session runs the batches too small for CoreML
+        self._load_onnx_model(
+            model_dir=model_dir,
+            model_file=model_file,
+            threads=self.threads,
+            providers=["CPUExecutionProvider"],
+            extra_session_options=self._extra_session_options,
+            additional_files=additional_files,
+        )
+        try:
+            model_path = link_external_data(model_dir, model_file, additional_files)
+        except OSError:
+            model_path = model_dir / model_file
+        assert self.model is not None and self.tokenizer is not None and self.cache_dir
+        self._coreml_runner = CoreMLRunner(
+            model_path=model_path,
+            cache_dir=Path(self.cache_dir) / "coreml" / self.model_name.replace("/", "--"),
+            cpu_session=self.model,
+            options=coreml_options(self.providers),  # type: ignore[arg-type]
+            max_length=(self.tokenizer.truncation or {}).get("max_length"),
+            lengths=self._coreml_lengths,
+        )
+
+    def warmup(self, lengths: Sequence[int] | None = None) -> None:
+        if self.model is None:
+            self.load_onnx_model()
+        if self._coreml_runner is not None:
+            self._coreml_runner.warmup(lengths)
 
     def token_count(
         self, texts: str | Iterable[str], batch_size: int = 1024, **kwargs: Any

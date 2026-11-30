@@ -7,7 +7,7 @@ from fastembed.common.types import NumpyArray
 from fastembed.common.onnx_model import OnnxOutputContext
 from fastembed.common.utils import mean_pooling
 from fastembed.text.onnx_embedding import OnnxTextEmbedding, OnnxTextEmbeddingWorker
-from fastembed.common.model_description import DenseModelDescription, ModelSource
+from fastembed.common.model_description import CoreMLModel, DenseModelDescription, ModelSource
 
 supported_pooled_models: list[DenseModelDescription] = [
     DenseModelDescription(
@@ -21,6 +21,7 @@ supported_pooled_models: list[DenseModelDescription] = [
         size_in_GB=0.52,
         sources=ModelSource(hf="nomic-ai/nomic-embed-text-v1.5"),
         model_file="onnx/model.onnx",
+        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="nomic-ai/nomic-embed-text-v1.5-Q",
@@ -45,6 +46,7 @@ supported_pooled_models: list[DenseModelDescription] = [
         size_in_GB=0.52,
         sources=ModelSource(hf="nomic-ai/nomic-embed-text-v1"),
         model_file="onnx/model.onnx",
+        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
@@ -57,6 +59,10 @@ supported_pooled_models: list[DenseModelDescription] = [
         size_in_GB=0.22,
         sources=ModelSource(hf="Qdrant/paraphrase-multilingual-MiniLM-L12-v2-onnx-Q"),
         model_file="model_optimized.onnx",
+        coreml=CoreMLModel(
+            sources=ModelSource(hf="sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"),
+            model_file="onnx/model.onnx",
+        ),
     ),
     DenseModelDescription(
         model="sentence-transformers/paraphrase-multilingual-mpnet-base-v2",
@@ -69,6 +75,7 @@ supported_pooled_models: list[DenseModelDescription] = [
         size_in_GB=1.00,
         sources=ModelSource(hf="Xenova/paraphrase-multilingual-mpnet-base-v2"),
         model_file="onnx/model.onnx",
+        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="intfloat/multilingual-e5-large",
@@ -84,6 +91,7 @@ supported_pooled_models: list[DenseModelDescription] = [
             _deprecated_tar_struct=True,
         ),
         model_file="model.onnx",
+        coreml=CoreMLModel(),
         additional_files=["model.onnx_data"],
     ),
 ]

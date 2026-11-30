@@ -229,6 +229,25 @@ print("The model BAAI/bge-small-en-v1.5 is ready to use on a GPU.")
 
 ```
 
+### On Apple Silicon
+
+FastEmbed supports running on Apple Silicon GPUs for accelerated inference.
+
+No extra installation is needed.
+
+```python
+from fastembed import TextEmbedding
+
+embedding_model = TextEmbedding(
+    model_name="BAAI/bge-small-en-v1.5",
+    providers=["CoreMLExecutionProvider"]
+)
+embedding_model.warmup()
+print("The model BAAI/bge-small-en-v1.5 is ready to use on Apple Silicon.")
+```
+
+The model is compiled for the GPU on first use, which can take a few minutes for larger models. `warmup()` does it upfront.
+
 ## Usage with Qdrant
 
 Installation with Qdrant Client in Python:

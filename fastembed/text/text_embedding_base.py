@@ -1,4 +1,4 @@
-from typing import Iterable, Any
+from typing import Iterable, Any, Sequence
 
 from fastembed.common.model_description import DenseModelDescription
 from fastembed.common.types import NumpyArray
@@ -73,3 +73,6 @@ class TextEmbeddingBase(ModelManagement[DenseModelDescription]):
     def token_count(self, texts: str | Iterable[str], **kwargs: Any) -> int:
         """Returns the number of tokens in the texts."""
         raise NotImplementedError("Subclasses must implement this method")
+
+    def warmup(self, lengths: Sequence[int] | None = None) -> None:
+        """Prepares the model for its first batch, nothing to do by default."""
