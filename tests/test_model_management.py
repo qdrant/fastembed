@@ -131,6 +131,47 @@ def test_online_download_ignores_older_cached_snapshot(
     assert list(metadata) == [str(Path("snapshots/new/tokenizer.json"))]
 
 
+def test_online_download_uses_requested_revision_for_metadata_and_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # main and a pinned release hold files of different sizes
+    commits = {"release-v1": "a" * 40, None: "b" * 40}
+    blobs = {"a" * 40: b"release model", "b" * 40: b"main model, a different size"}
+    repo_dir = tmp_path / "models--qdrant--fake-onnx"
+    calls: dict[str, Any] = {}
+
+    def fake_model_info(repo_id: str, revision: Any = None, **kw: Any) -> SimpleNamespace:
+        calls["model_info"] = revision
+        return SimpleNamespace(sha=commits[revision])
+
+    def fake_list_repo_tree(repo_id: str, revision: str, **kw: Any) -> list[RepoFile]:
+        calls["list_repo_tree"] = revision
+        return [RepoFile(path="model.onnx", size=len(blobs[revision]), oid=revision)]
+
+    def fake_snapshot_download(revision: Any = None, **kw: Any) -> str:
+        calls["snapshot_download"] = revision
+        snapshot = repo_dir / "snapshots" / commits[revision]
+        snapshot.mkdir(parents=True)
+        (snapshot / "model.onnx").write_bytes(blobs[commits[revision]])
+        return str(snapshot)
+
+    monkeypatch.setattr(model_management, "model_info", fake_model_info)
+    monkeypatch.setattr(model_management, "list_repo_tree", fake_list_repo_tree)
+    monkeypatch.setattr(model_management, "snapshot_download", fake_snapshot_download)
+
+    result = ModelManagement.download_files_from_huggingface(
+        "qdrant/fake-onnx", cache_dir=str(tmp_path), extra_patterns=[], revision="release-v1"
+    )
+
+    # metadata comes from the requested revision, the same one the files are downloaded from
+    assert calls == {
+        "model_info": "release-v1",
+        "list_repo_tree": "a" * 40,
+        "snapshot_download": "release-v1",
+    }
+    assert result == str(repo_dir / "snapshots" / ("a" * 40))
+
+
 @pytest.mark.parametrize("retries,delays", [(1, []), (3, [3.0, 9.0])])
 @pytest.mark.parametrize("with_url_fallback", [False, True])
 def test_download_failure_only_sleeps_between_attempts(
