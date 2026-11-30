@@ -210,7 +210,8 @@ def test_exif_orientation(model_cache, model_name: str, tmp_path: Path) -> None:
     rotated_path = tmp_path / "rotated.png"
     upright.transpose(Image.Transpose.ROTATE_90).save(rotated_path, exif=exif.tobytes())
 
-    with model_cache(model_name) as model:
-        from_path, from_image = list(model.embed([rotated_path, upright]))
+    with model_cache(model_name) as model, Image.open(rotated_path) as opened:
+        from_path, from_opened, from_image = list(model.embed([rotated_path, opened, upright]))
 
+    assert np.allclose(from_path, from_opened, atol=1e-6)
     assert np.allclose(from_path, from_image, atol=1e-6)
