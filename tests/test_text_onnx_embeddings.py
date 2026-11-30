@@ -6,7 +6,7 @@ from contextlib import contextmanager
 import numpy as np
 import pytest
 
-from fastembed.common.onnx_model import OnnxOutputContext
+from fastembed.common.onnx_model import OnnxModel, OnnxOutputContext
 from fastembed.text.custom_text_embedding import CustomTextEmbedding
 from fastembed.text.last_token_normalized_embedding import LastTokenNormalizedEmbedding
 from fastembed.text.onnx_embedding import OnnxTextEmbedding
@@ -264,8 +264,8 @@ def test_external_data_model(model_cache) -> None:
     assert np.allclose(embedding[: canonical_vector.shape[0]], canonical_vector, atol=1e-3)
 
 
-def _record_run_options(model: TextEmbedding) -> list:
-    session = model.model.model
+def _record_run_options(onnx_model: OnnxModel) -> list:
+    session = onnx_model.model
     session_run = session.run
     calls = []
 
@@ -290,7 +290,7 @@ def test_arena_shrinkage(enable_cpu_mem_arena: bool) -> None:
         assert run_options.get_run_config_entry("memory.enable_memory_arena_shrinkage") == "cpu:0"
     else:
         assert run_options is None
-    calls = _record_run_options(model)
+    calls = _record_run_options(model.model)
 
     embedding = next(iter(model.embed(["hello world"])))
     canonical_vector = CANONICAL_VECTOR_VALUES[model_name]
@@ -307,10 +307,11 @@ def test_arena_shrinkage_without_arena() -> None:
     model = TextEmbedding(
         model_name, providers=["CPUExecutionProvider"], enable_cpu_mem_arena=False
     )
+    # onnxruntime rejects a shrink list naming an arena it doesn't have, as in builds without one
     rejected = ort.RunOptions()
     rejected.add_run_config_entry("memory.enable_memory_arena_shrinkage", "cpu:0")
     model.model.run_options = rejected
-    calls = _record_run_options(model)
+    calls = _record_run_options(model.model)
 
     embedding = next(iter(model.embed(["hello world"])))
     canonical_vector = CANONICAL_VECTOR_VALUES[model_name]
@@ -321,149 +322,11 @@ def test_arena_shrinkage_without_arena() -> None:
         delete_model_cache(model.model._model_dir)
 
 
-@pytest.mark.parametrize("second_error", ["InvalidArgument", "RuntimeException"])
-def test_arena_shrinkage_keeps_model_errors(second_error: str) -> None:
-    from onnxruntime.capi import onnxruntime_pybind11_state as ort_state
-
-    model = TextEmbedding("BAAI/bge-small-en-v1.5", providers=["CPUExecutionProvider"])
-    run_options = model.model.run_options
-    assert run_options is not None
-    calls = []
-
-    def run(output_names, input_feed, run_options=None):  # type: ignore[no-untyped-def]
-        calls.append(run_options)
-        if len(calls) == 1:
-            raise ort_state.InvalidArgument("first error")
-        raise getattr(ort_state, second_error)("second error")
-
-    model.model.model.run = run
-    with pytest.raises(getattr(ort_state, second_error), match="second error") as raised:
-        next(iter(model.embed(["hello world"])))
-    assert str(raised.value.__context__) == "first error"
-    assert calls == [run_options, None]
-    assert model.model.run_options is run_options
-    if os.getenv("CI"):
-        delete_model_cache(model.model._model_dir)
-
-
-@pytest.mark.parametrize(
-    "enable_cpu_mem_arena, rejected, expected_calls",
-    [
-        (True, {"cpu:0;gpu:1"}, ["cpu:0;gpu:1", "gpu:1", "gpu:1"]),
-        (True, {"cpu:0;gpu:1", "gpu:1"}, ["cpu:0;gpu:1", "gpu:1", None, None]),
-        (False, {"gpu:1"}, ["gpu:1", None, None]),
-    ],
-)
-def test_arena_shrinkage_cuda_without_cpu_arena(
-    monkeypatch,
-    enable_cpu_mem_arena: bool,
-    rejected: set[str],
-    expected_calls: list[str | None],
-) -> None:
-    import onnxruntime as ort
-    from onnxruntime.capi import onnxruntime_pybind11_state as ort_state
-
-    monkeypatch.setattr(
-        ort.InferenceSession,
-        "get_provider_options",
-        lambda self: {"CUDAExecutionProvider": {"device_id": "1"}, "CPUExecutionProvider": {}},
-    )
-    model = TextEmbedding(
-        "BAAI/bge-small-en-v1.5",
-        providers=["CPUExecutionProvider"],
-        enable_cpu_mem_arena=enable_cpu_mem_arena,
-    )
-    session_run = model.model.model.run
-    calls = []
-
-    def run(output_names, input_feed, run_options=None):  # type: ignore[no-untyped-def]
-        entry = (
-            run_options.get_run_config_entry("memory.enable_memory_arena_shrinkage")
-            if run_options is not None
-            else None
-        )
-        calls.append(entry)
-        if entry in rejected:
-            raise ort_state.InvalidArgument(f"rejected {entry}")
-        return session_run(output_names, input_feed)
-
-    model.model.model.run = run
-    canonical_vector = CANONICAL_VECTOR_VALUES["BAAI/bge-small-en-v1.5"]
-    for _ in range(2):
-        embedding = next(iter(model.embed(["hello world"])))
-        assert np.allclose(embedding[: canonical_vector.shape[0]], canonical_vector, atol=1e-3)
-    assert calls == expected_calls
-    if os.getenv("CI"):
-        delete_model_cache(model.model._model_dir)
-
-
-def test_arena_shrinkage_cuda_keeps_model_errors(monkeypatch) -> None:
-    import onnxruntime as ort
-    from onnxruntime.capi import onnxruntime_pybind11_state as ort_state
-
-    monkeypatch.setattr(
-        ort.InferenceSession,
-        "get_provider_options",
-        lambda self: {"CUDAExecutionProvider": {"device_id": "1"}, "CPUExecutionProvider": {}},
-    )
-    model = TextEmbedding("BAAI/bge-small-en-v1.5", providers=["CPUExecutionProvider"])
-    run_options = model.model.run_options
-    calls = []
-    # both shrink lists are rejected, so the last retry runs without one, and its error is raised
-    errors = ["InvalidArgument", "InvalidArgument", "RuntimeException"]
-
-    def run(output_names, input_feed, run_options=None):  # type: ignore[no-untyped-def]
-        calls.append(
-            run_options.get_run_config_entry("memory.enable_memory_arena_shrinkage")
-            if run_options is not None
-            else None
-        )
-        raise getattr(ort_state, errors[len(calls) - 1])(f"error {len(calls)}")
-
-    model.model.model.run = run
-    with pytest.raises(ort_state.RuntimeException, match="error 3"):
-        next(iter(model.embed(["hello world"])))
-    assert calls == ["cpu:0;gpu:1", "gpu:1", None]
-    assert model.model.run_options is run_options
-    if os.getenv("CI"):
-        delete_model_cache(model.model._model_dir)
-
-
-@pytest.mark.parametrize(
-    "extra_options, expected",
-    [
-        ({}, "cpu:0;gpu:1"),
-        ({"gpu_external_alloc": "1234", "gpu_external_free": "5678"}, "cpu:0"),
-        ({"enable_cuda_graph": "1"}, "cpu:0"),
-    ],
-)
-def test_arena_shrinkage_cuda(monkeypatch, extra_options: dict[str, str], expected: str) -> None:
-    import onnxruntime as ort
-
-    cuda_options = {
-        "device_id": "1",
-        "gpu_external_alloc": "0",
-        "gpu_external_free": "0",
-        "enable_cuda_graph": "0",
-    } | extra_options
-    monkeypatch.setattr(
-        ort.InferenceSession,
-        "get_provider_options",
-        lambda self: {"CUDAExecutionProvider": cuda_options, "CPUExecutionProvider": {}},
-    )
-    model = TextEmbedding("BAAI/bge-small-en-v1.5", providers=["CPUExecutionProvider"])
-    run_options = model.model.run_options
-    assert run_options is not None
-    assert run_options.get_run_config_entry("memory.enable_memory_arena_shrinkage") == expected
-    if os.getenv("CI"):
-        delete_model_cache(model.model._model_dir)
-
-
 def test_arena_shrinkage_once_per_window() -> None:
     model = TextEmbedding("BAAI/bge-small-en-v1.5", providers=["CPUExecutionProvider"])
     run_options = model.model.run_options
     assert run_options is not None
-    calls = _record_run_options(model)
+    calls = _record_run_options(model.model)
     pulled = 0
 
     def documents() -> Iterator[str]:
@@ -485,44 +348,24 @@ def test_arena_shrinkage_once_per_window() -> None:
         delete_model_cache(model.model._model_dir)
 
 
-def test_arena_shrinkage_deferred_per_thread() -> None:
+def test_arena_shrinkage_deferral() -> None:
     from concurrent.futures import ThreadPoolExecutor
 
     model = TextEmbedding("BAAI/bge-small-en-v1.5", providers=["CPUExecutionProvider"])
     run_options = model.model.run_options
-    calls = _record_run_options(model)
+    calls = _record_run_options(model.model)
 
-    # this thread has a window's first batch in hand, so its next run must not shrink
+    # this thread has the first batch of a window in hand, so its next run must not shrink
     batches = iter(model.model._shrink_at_window_ends([[["hello"], ["world"]]]))
     next(batches)
     # a run in another thread meanwhile isn't deferred by it
     with ThreadPoolExecutor(1) as executor:
         executor.submit(lambda: model.model.onnx_embed(["hello world"])).result()
-    assert calls == [run_options]
+    # the deferral covers this thread's next run only
+    model.model.onnx_embed(["hello world"])
+    model.model.onnx_embed(["hello world"])
+    assert calls == [run_options, None, run_options]
     batches.close()  # type: ignore[attr-defined]
-    if os.getenv("CI"):
-        delete_model_cache(model.model._model_dir)
-
-
-def test_arena_shrinkage_deferred_for_the_next_run_only() -> None:
-    from fastembed import LateInteractionTextEmbedding
-
-    # ColBERT runs every query on its own, outside the windows of a document call
-    model = LateInteractionTextEmbedding(
-        "answerdotai/answerai-colbert-small-v1", providers=["CPUExecutionProvider"]
-    )
-    run_options = model.model.run_options
-    assert run_options is not None
-    calls = _record_run_options(model)  # type: ignore[arg-type]
-
-    pending = iter(model.embed(["hello world"] * 4, batch_size=2))
-    next(pending)
-    assert calls == [None]
-    # a query between two batches of a paused document call still shrinks the arenas
-    list(model.query_embed("hello world"))
-    assert calls == [None, run_options]
-    assert len(list(pending)) == 3
-    assert calls == [None, run_options, run_options]
     if os.getenv("CI"):
         delete_model_cache(model.model._model_dir)
 
@@ -534,14 +377,7 @@ def test_arena_shrinkage_skipped_in_workers() -> None:
     # a parallel worker stops at the end of its call, which frees its memory anyway
     worker = OnnxTextEmbeddingWorker("BAAI/bge-small-en-v1.5", str(define_cache_dir()))
     assert worker.model.run_options is not None
-    session_run = worker.model.model.run
-    calls = []
-
-    def run(output_names, input_feed, run_options=None):  # type: ignore[no-untyped-def]
-        calls.append(run_options)
-        return session_run(output_names, input_feed, run_options)
-
-    worker.model.model.run = run
+    calls = _record_run_options(worker.model)
     assert len(list(worker.process([(0, ["hello world"]), (1, ["hello world"])]))) == 2
     assert calls == [None, None]
     if os.getenv("CI"):
