@@ -1,11 +1,12 @@
 import os
-import sys
 import re
+import sys
 import tempfile
 import unicodedata
-from pathlib import Path
+from collections.abc import Callable, Iterable
 from itertools import islice
-from typing import Callable, Iterable, TypeVar
+from pathlib import Path
+from typing import TypeVar
 
 import numpy as np
 from numpy.typing import NDArray
@@ -41,6 +42,17 @@ def mean_pooling(input_array: NumpyArray, attention_mask: NDArray[np.int64]) -> 
     sum_mask = np.sum(attention_mask, axis=1, keepdims=True)
     pooled_embeddings = sum_embeddings / np.maximum(sum_mask, 1e-9)
     return pooled_embeddings
+
+
+def first_token_pooling(
+    input_array: NumpyArray, attention_mask: NDArray[np.int64] | None
+) -> NumpyArray:
+    """Take the first non-padding token's embedding in each sequence."""
+    if attention_mask is None or np.all(attention_mask[:, 0]):
+        return input_array[:, 0]
+
+    first_token_indices = np.argmax(attention_mask, axis=1)
+    return input_array[np.arange(input_array.shape[0]), first_token_indices]
 
 
 def last_token_pooling(input_array: NumpyArray, attention_mask: NDArray[np.int64]) -> NumpyArray:
@@ -81,15 +93,18 @@ ATTENTION_LENGTH = 512
 ATTENTION_HEADS = 16
 
 
-def iter_length_sorted_batches(
+def iter_length_sorted_windows(
     texts: Iterable[T],
     batch_size: int,
     token_count: Callable[[T], int],
     window_batches: int = 8,
     max_batch_tokens: int | None = None,
     attention_heads: int | None = None,
-) -> Iterable[tuple[list[int], list[T]]]:
+) -> Iterable[list[tuple[list[int], list[T]]]]:
     """Batch texts of similar length together, sorting within windows of `window_batches` batches.
+
+    Yields the batches of one window at a time, as (indices in `texts`, texts) pairs; the texts of
+    the next window are read only after that.
 
     A larger window saves more padding, but reads more texts ahead and delays the first output.
     Length is the token count after truncation, so truncated texts tie and keep their order.
@@ -108,6 +123,7 @@ def iter_length_sorted_batches(
     for window in iter_batch(texts, batch_size * window_batches):
         lengths = [token_count(text) for text in window]
         order = sorted(range(len(window)), key=lambda i: lengths[i], reverse=True)
+        batches = []
         start = 0
         while start < len(order):
             size = batch_size
@@ -118,9 +134,25 @@ def iter_length_sorted_batches(
                     budget = max_batch_tokens * ATTENTION_HEADS // heads
                 size = max(1, min(size, budget // longest))
             indices = order[start : start + size]
-            yield [offset + i for i in indices], [window[i] for i in indices]
+            batches.append(([offset + i for i in indices], [window[i] for i in indices]))
             start += size
+        yield batches
         offset += len(window)
+
+
+def iter_length_sorted_batches(
+    texts: Iterable[T],
+    batch_size: int,
+    token_count: Callable[[T], int],
+    window_batches: int = 8,
+    max_batch_tokens: int | None = None,
+    attention_heads: int | None = None,
+) -> Iterable[tuple[list[int], list[T]]]:
+    """The batches of `iter_length_sorted_windows`, one at a time."""
+    for window in iter_length_sorted_windows(
+        texts, batch_size, token_count, window_batches, max_batch_tokens, attention_heads
+    ):
+        yield from window
 
 
 def restore_order(indexed_outputs: Iterable[tuple[list[int], Iterable[T]]]) -> Iterable[T]:
@@ -147,10 +179,94 @@ def define_cache_dir(cache_dir: str | None = None) -> Path:
     return cache_path
 
 
+# the CPU quota of the process's cgroup: v2 keeps "<quota> <period>" in one file, v1 in two
+CGROUP_V2_CPU_MAX = Path("/sys/fs/cgroup/cpu.max")
+CGROUP_V1_CPU_QUOTA = Path("/sys/fs/cgroup/cpu/cpu.cfs_quota_us")
+CGROUP_V1_CPU_PERIOD = Path("/sys/fs/cgroup/cpu/cpu.cfs_period_us")
+# the quota values of a cgroup without a CPU limit, in v2 and v1
+CGROUP_NO_QUOTA = ("max", "-1")
+# a directory per CPU; topology/thread_siblings_list names the CPUs sharing its core (hyperthreads)
+CPU_SYSFS = Path("/sys/devices/system/cpu")
+
+
+def available_cpu_count() -> int:
+    """CPUs this process may use.
+
+    On Linux that's the smaller of the affinity mask (taskset, a container's cpuset) and the
+    cgroup CPU quota (`docker --cpus`, Kubernetes CPU limits), which `os.cpu_count()` ignores.
+    """
+    count = os.cpu_count() or 1
+    if not sys.platform.startswith("linux"):
+        return count
+    # separate tries, so that a failed affinity call (a sandbox may block it) keeps the quota
+    try:
+        # the cap keeps Python 3.13's PYTHON_CPU_COUNT override, which only os.cpu_count() honors
+        count = min(count, len(os.sched_getaffinity(0)))
+    except Exception:  # noqa: BLE001, S110
+        pass
+    quota = _cgroup_cpu_limit()
+    return count if quota is None else min(count, quota)
+
+
+def available_core_count() -> int:
+    """Cores this process may use: `available_cpu_count()`, but on Linux at most one per core of
+    the allowed CPUs, counting a core's hyperthreads once.
+
+    For onnxruntime threads and workers: on a host with hyperthreads, one per core ran faster than
+    one per hyperthread unless only a few cores were allowed, and workers need half the memory.
+    """
+    count = available_cpu_count()
+    cores = allowed_core_count()
+    return count if cores is None else min(count, cores)
+
+
+def allowed_core_count() -> int | None:
+    """Cores behind the CPUs this process may use, counting a core's hyperthreads once; None off
+    Linux or when sysfs can't be read."""
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        cpus: Iterable[int] | None = os.sched_getaffinity(0)
+    except Exception:  # a sandbox may block the call: count every core  # noqa: BLE001
+        cpus = None
+    return _core_count(cpus)
+
+
+def _core_count(cpus: Iterable[int] | None) -> int | None:
+    """Cores behind the given CPUs (every CPU when None), None when sysfs can't be read."""
+    try:
+        if cpus is None:
+            paths = list(CPU_SYSFS.glob("cpu[0-9]*"))
+        else:
+            paths = [CPU_SYSFS / f"cpu{cpu}" for cpu in cpus]
+        cores = set()
+        for path in paths:
+            try:
+                cores.add((path / "topology" / "thread_siblings_list").read_text().strip())
+            except Exception:  # an offline CPU has no topology  # noqa: BLE001, S112
+                continue
+        return len(cores) or None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _cgroup_cpu_limit() -> int | None:
+    """Whole CPUs of the cgroup v2 or v1 quota, None without a quota or when it can't be read."""
+    try:
+        try:
+            quota, period = CGROUP_V2_CPU_MAX.read_text().split()
+        except Exception:  # no cgroup v2, or a cpu.max that can't be parsed  # noqa: BLE001
+            quota = CGROUP_V1_CPU_QUOTA.read_text().strip()
+            period = CGROUP_V1_CPU_PERIOD.read_text().strip()
+        if quota in CGROUP_NO_QUOTA:
+            return None
+        return max(1, int(quota) // int(period))
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def get_all_punctuation() -> set[str]:
-    return set(
-        chr(i) for i in range(sys.maxunicode) if unicodedata.category(chr(i)).startswith("P")
-    )
+    return {chr(i) for i in range(sys.maxunicode) if unicodedata.category(chr(i)).startswith("P")}
 
 
 def remove_non_alphanumeric(text: str) -> str:

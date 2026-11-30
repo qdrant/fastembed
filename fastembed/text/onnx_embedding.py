@@ -1,14 +1,15 @@
 import warnings
+from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Iterable, Sequence, Type
+from typing import Any
 
 from fastembed.common.coreml import CoreMLRunner, coreml_options, requests_coreml
 from fastembed.common.model_description import CoreMLModel, DenseModelDescription, ModelSource
 from fastembed.common.onnx_external_data import link_external_data
 from fastembed.common.onnx_model import OnnxOutputContext
 from fastembed.common.types import Device, NumpyArray, OnnxProvider
-from fastembed.common.utils import define_cache_dir, normalize
+from fastembed.common.utils import define_cache_dir, first_token_pooling, normalize
 from fastembed.text.onnx_text_model import OnnxTextModel, TextEmbeddingWorker
 from fastembed.text.text_embedding_base import TextEmbeddingBase
 
@@ -284,7 +285,7 @@ class OnnxTextEmbedding(TextEmbeddingBase, OnnxTextModel[NumpyArray]):
         self.device_id: int | None = None
         if device_id is not None:
             self.device_id = device_id
-        elif self.device_ids is not None:
+        elif self.device_ids:
             self.device_id = self.device_ids[0]
 
         self.model_description = self._get_model_description(model_name)
@@ -361,7 +362,7 @@ class OnnxTextEmbedding(TextEmbeddingBase, OnnxTextModel[NumpyArray]):
         )
 
     @classmethod
-    def _get_worker_class(cls) -> Type["TextEmbeddingWorker[NumpyArray]"]:
+    def _get_worker_class(cls) -> type["TextEmbeddingWorker[NumpyArray]"]:
         return OnnxTextEmbeddingWorker
 
     def _preprocess_onnx_input(
@@ -378,7 +379,7 @@ class OnnxTextEmbedding(TextEmbeddingBase, OnnxTextModel[NumpyArray]):
         embeddings = output.model_output
 
         if embeddings.ndim == 3:  # (batch_size, seq_len, embedding_dim)
-            processed_embeddings = embeddings[:, 0]
+            processed_embeddings = first_token_pooling(embeddings, output.attention_mask)
         elif embeddings.ndim == 2:  # (batch_size, embedding_dim)
             processed_embeddings = embeddings
         else:
@@ -396,7 +397,7 @@ class OnnxTextEmbedding(TextEmbeddingBase, OnnxTextModel[NumpyArray]):
     ) -> list[NumpyArray]:
         if self._coreml_runner is not None:
             return self._coreml_runner.run(onnx_input, onnx_output_names)
-        return self.model.run(onnx_output_names, onnx_input)  # type: ignore[union-attr]
+        return self._run_model_with_shrinkage(onnx_output_names, onnx_input)
 
     def _run_model(
         self, onnx_input: dict[str, Any], onnx_output_names: list[str] | None = None

@@ -1,8 +1,8 @@
-import os
 from collections import deque
+from collections.abc import Iterable, Sequence
 from multiprocessing import get_all_start_methods
 from pathlib import Path
-from typing import Any, Iterable, Sequence, Type
+from typing import Any
 
 import numpy as np
 from tokenizers import Encoding
@@ -13,9 +13,15 @@ from fastembed.common.onnx_model import (
     OnnxOutputContext,
     OnnxProvider,
 )
-from fastembed.common.types import NumpyArray, Device
 from fastembed.common.preprocessor_utils import load_tokenizer
-from fastembed.common.utils import iter_batch, iter_length_sorted_batches, restore_order
+from fastembed.common.types import Device, NumpyArray
+from fastembed.common.utils import (
+    available_core_count,
+    iter_batch,
+    iter_length_sorted_batches,
+    iter_length_sorted_windows,
+    restore_order,
+)
 from fastembed.parallel_processor import ParallelWorkerPool
 
 
@@ -23,7 +29,7 @@ class OnnxCrossEncoderModel(OnnxModel[float]):
     ONNX_OUTPUT_NAMES: list[str] | None = None
 
     @classmethod
-    def _get_worker_class(cls) -> Type["TextRerankerWorker"]:
+    def _get_worker_class(cls) -> type["TextRerankerWorker"]:
         raise NotImplementedError("Subclasses must implement this method")
 
     def _load_onnx_model(
@@ -88,7 +94,7 @@ class OnnxCrossEncoderModel(OnnxModel[float]):
         tokenized_input = self.tokenize(pairs, **kwargs)
         inputs = self._build_onnx_input(tokenized_input)
         onnx_input = self._preprocess_onnx_input(inputs, **kwargs)
-        outputs = self.model.run(self.ONNX_OUTPUT_NAMES, onnx_input)  # type: ignore[union-attr]
+        outputs = self._run_model_with_shrinkage(self.ONNX_OUTPUT_NAMES, onnx_input)
         relevant_output = outputs[0]
         scores: NumpyArray = relevant_output[:, 0]
         return OnnxOutputContext(model_output=scores)
@@ -100,12 +106,14 @@ class OnnxCrossEncoderModel(OnnxModel[float]):
             self.load_onnx_model()
         yield from restore_order(
             (indices, self._post_process_onnx_output(self.onnx_embed(query, batch, **kwargs)))
-            for indices, batch in iter_length_sorted_batches(
-                documents,
-                batch_size,
-                lambda doc: self._token_count([(query, doc)]),
-                max_batch_tokens=self._batch_token_budget(),
-                attention_heads=self._attention_heads,
+            for indices, batch in self._shrink_at_window_ends(
+                iter_length_sorted_windows(
+                    documents,
+                    batch_size,
+                    lambda doc: self._token_count([(query, doc)]),
+                    max_batch_tokens=self._batch_token_budget(),
+                    attention_heads=self._attention_heads,
+                )
             )
         )
 
@@ -130,26 +138,27 @@ class OnnxCrossEncoderModel(OnnxModel[float]):
             pairs = [pairs]
             is_small = True
 
-        if isinstance(pairs, list):
-            if len(pairs) < batch_size:
-                is_small = True
+        if isinstance(pairs, list) and len(pairs) < batch_size:
+            is_small = True
 
         if parallel is None or is_small:
             if not hasattr(self, "model") or self.model is None:
                 self.load_onnx_model()
             yield from restore_order(
                 (indices, self._post_process_onnx_output(self.onnx_embed_pairs(batch, **kwargs)))
-                for indices, batch in iter_length_sorted_batches(
-                    pairs,
-                    batch_size,
-                    lambda pair: self._token_count([pair]),
-                    max_batch_tokens=self._batch_token_budget(),
-                    attention_heads=self._attention_heads,
+                for indices, batch in self._shrink_at_window_ends(
+                    iter_length_sorted_windows(
+                        pairs,
+                        batch_size,
+                        lambda pair: self._token_count([pair]),
+                        max_batch_tokens=self._batch_token_budget(),
+                        attention_heads=self._attention_heads,
+                    )
                 )
             )
         else:
             if parallel == 0:
-                parallel = os.cpu_count()
+                parallel = available_core_count()
 
             start_method = "forkserver" if "forkserver" in get_all_start_methods() else "spawn"
             params = {

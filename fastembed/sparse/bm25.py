@@ -1,16 +1,20 @@
-import os
-from collections import defaultdict
+from collections import Counter
+from collections.abc import Iterable
+from functools import lru_cache
 from multiprocessing import get_all_start_methods
 from pathlib import Path
-from typing import Any, Iterable, Protocol, Type
+from typing import Any, Protocol
 
 import mmh3
 import numpy as np
 from py_rust_stemmers import SnowballStemmer
+
+from fastembed.common.model_description import ModelSource, SparseModelDescription
 from fastembed.common.utils import (
+    available_cpu_count,
     define_cache_dir,
-    iter_batch,
     get_all_punctuation,
+    iter_batch,
     remove_non_alphanumeric,
 )
 from fastembed.parallel_processor import ParallelWorkerPool, Worker
@@ -19,7 +23,6 @@ from fastembed.sparse.sparse_embedding_base import (
     SparseTextEmbeddingBase,
 )
 from fastembed.sparse.utils.tokenizer import SimpleTokenizer
-from fastembed.common.model_description import SparseModelDescription, ModelSource
 
 
 class Stemmer(Protocol):
@@ -70,6 +73,10 @@ supported_bm25_models: list[SparseModelDescription] = [
         model_file="config.json",
     ),
 ]
+
+
+# entries per cache of a Bm25 instance, the least recently used go first
+TOKEN_CACHE_SIZE = 1 << 16
 
 
 class Bm25(SparseTextEmbeddingBase):
@@ -179,6 +186,9 @@ class Bm25(SparseTextEmbeddingBase):
             self.stemmer = SnowballStemmer(language)
 
         self.tokenizer = SimpleTokenizer
+        # words repeat across documents: remember what each token stems to and each stem's id
+        self._cached_stem = lru_cache(maxsize=TOKEN_CACHE_SIZE)(self._stem_token)
+        self._cached_token_id = lru_cache(maxsize=TOKEN_CACHE_SIZE)(self.compute_token_id)
 
     @classmethod
     def _list_supported_models(cls) -> list[SparseModelDescription]:
@@ -217,16 +227,15 @@ class Bm25(SparseTextEmbeddingBase):
             documents = [documents]
             is_small = True
 
-        if isinstance(documents, list):
-            if len(documents) < batch_size:
-                is_small = True
+        if isinstance(documents, list) and len(documents) < batch_size:
+            is_small = True
 
         if parallel is None or is_small:
             for batch in iter_batch(documents, batch_size):
                 yield from self.raw_embed(batch)
         else:
             if parallel == 0:
-                parallel = os.cpu_count()
+                parallel = available_cpu_count()
 
             start_method = "forkserver" if "forkserver" in get_all_start_methods() else "spawn"
             params = {
@@ -249,8 +258,7 @@ class Bm25(SparseTextEmbeddingBase):
                 start_method=start_method,
             )
             for batch in pool.ordered_map(iter_batch(documents, batch_size), **params):
-                for record in batch:
-                    yield record  # type: ignore
+                yield from batch  # type: ignore
 
     def embed(
         self,
@@ -285,26 +293,25 @@ class Bm25(SparseTextEmbeddingBase):
         )
 
     def _stem(self, tokens: list[str]) -> list[str]:
-        stemmed_tokens: list[str] = []
-        for token in tokens:
-            lower_token = token.lower()
+        # overlong tokens stay out of the cache, which caps entries, not their size
+        max_length = self.token_max_length
+        return [
+            stemmed
+            for token in tokens
+            if len(token) <= max_length and (stemmed := self._cached_stem(token))
+        ]
 
-            if token in self.punctuation:
-                continue
+    def _stem_token(self, token: str) -> str:
+        """The stemmed token, or "" for a token that doesn't count."""
+        lower_token = token.lower()
 
-            if lower_token in self.stopwords:
-                continue
+        if token in self.punctuation:
+            return ""
 
-            if len(token) > self.token_max_length:
-                continue
+        if lower_token in self.stopwords:
+            return ""
 
-            stemmed_token = (
-                self.stemmer.stem_word(lower_token) if self.stemmer is not None else lower_token
-            )
-
-            if stemmed_token:
-                stemmed_tokens.append(stemmed_token)
-        return stemmed_tokens
+        return self.stemmer.stem_word(lower_token) if self.stemmer is not None else lower_token
 
     def raw_embed(
         self,
@@ -344,18 +351,12 @@ class Bm25(SparseTextEmbeddingBase):
             dict[int, float]: The token_id to term frequency mapping.
         """
         tf_map: dict[int, float] = {}
-        counter: defaultdict[str, int] = defaultdict(int)
-        for stemmed_token in tokens:
-            counter[stemmed_token] += 1
-
         doc_len = len(tokens)
-        for stemmed_token in counter:
-            token_id = self.compute_token_id(stemmed_token)
-            num_occurrences = counter[stemmed_token]
+        length_norm = self.k * (1 - self.b + self.b * doc_len / self.avg_len)
+        for stemmed_token, num_occurrences in Counter(tokens).items():
+            token_id = self._cached_token_id(stemmed_token)
             tf_map[token_id] = num_occurrences * (self.k + 1)
-            tf_map[token_id] /= num_occurrences + self.k * (
-                1 - self.b + self.b * doc_len / self.avg_len
-            )
+            tf_map[token_id] /= num_occurrences + length_norm
         return tf_map
 
     @classmethod
@@ -374,14 +375,14 @@ class Bm25(SparseTextEmbeddingBase):
             tokens = self.tokenizer.tokenize(text)
             stemmed_tokens = self._stem(tokens)
             token_ids = np.array(
-                list(set(self.compute_token_id(token) for token in stemmed_tokens)),
+                list({self.compute_token_id(token) for token in stemmed_tokens}),
                 dtype=np.int64,
             )
             values = np.ones_like(token_ids)
             yield SparseEmbedding(indices=token_ids, values=values)
 
     @classmethod
-    def _get_worker_class(cls) -> Type["Bm25Worker"]:
+    def _get_worker_class(cls) -> type["Bm25Worker"]:
         return Bm25Worker
 
 

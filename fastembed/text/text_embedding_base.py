@@ -1,8 +1,9 @@
-from typing import Iterable, Any, Sequence
+from collections.abc import Iterable, Sequence
+from typing import Any
 
 from fastembed.common.model_description import DenseModelDescription
-from fastembed.common.types import NumpyArray
 from fastembed.common.model_management import ModelManagement
+from fastembed.common.types import NumpyArray
 
 
 class TextEmbeddingBase(ModelManagement[DenseModelDescription]):
