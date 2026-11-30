@@ -1,10 +1,10 @@
 import itertools
 import json
-import os
 import warnings
+from collections.abc import Iterable
 from multiprocessing import get_all_start_methods
 from pathlib import Path
-from typing import Any, Iterable, Type
+from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
@@ -13,7 +13,7 @@ from tokenizers import Tokenizer
 from fastembed.common.model_description import DenseModelDescription, ModelSource
 from fastembed.common.safetensors_utils import load_safetensors
 from fastembed.common.types import Device, NumpyArray
-from fastembed.common.utils import define_cache_dir, iter_batch, normalize
+from fastembed.common.utils import available_cpu_count, define_cache_dir, iter_batch, normalize
 from fastembed.parallel_processor import ParallelWorkerPool, Worker
 from fastembed.text.text_embedding_base import TextEmbeddingBase
 
@@ -350,16 +350,15 @@ class StaticTextEmbedding(TextEmbeddingBase):
             documents = [documents]
             is_small = True
 
-        if isinstance(documents, list):
-            if len(documents) < batch_size:
-                is_small = True
+        if isinstance(documents, list) and len(documents) < batch_size:
+            is_small = True
 
         if parallel is None or is_small:
             for batch in iter_batch(documents, batch_size):
                 yield from self.raw_embed(batch)
         else:
             if parallel == 0:
-                parallel = os.cpu_count()
+                parallel = available_cpu_count()
 
             start_method = "forkserver" if "forkserver" in get_all_start_methods() else "spawn"
             params = {
@@ -378,7 +377,7 @@ class StaticTextEmbedding(TextEmbeddingBase):
                 yield from batch
 
     @classmethod
-    def _get_worker_class(cls) -> Type["StaticTextEmbeddingWorker"]:
+    def _get_worker_class(cls) -> type["StaticTextEmbeddingWorker"]:
         return StaticTextEmbeddingWorker
 
     def token_count(
@@ -428,7 +427,7 @@ class SqrtTfStaticEmbedding(StaticTextEmbedding):
         return supported_sqrt_tf_models
 
     @classmethod
-    def _get_worker_class(cls) -> Type[StaticTextEmbeddingWorker]:
+    def _get_worker_class(cls) -> type[StaticTextEmbeddingWorker]:
         return SqrtTfStaticEmbeddingWorker
 
 

@@ -1,5 +1,6 @@
 import json
-from typing import Any, Iterable, Sequence, Type
+from collections.abc import Iterable, Sequence
+from typing import Any
 
 import numpy as np
 
@@ -50,13 +51,14 @@ class IfSplade(SparseTextEmbeddingBase, OnnxTextModel[SparseEmbedding]):
         if output.attention_mask is None:
             raise ValueError("attention_mask must be provided for document post-processing")
 
-        # Max-pool token logits over the sequence, masking out the padding
-        pooled = np.max(
-            output.model_output * np.expand_dims(output.attention_mask, axis=-1), axis=1
+        # Mask out the padding in place, then max-pool token logits over the sequence
+        logits = output.model_output
+        np.multiply(
+            logits, np.expand_dims(output.attention_mask, axis=-1).astype(logits.dtype), out=logits
         )
         # v3 models of the opensearch-neural-sparse family use a double log activation,
         # log(1 + log(1 + relu(x))), to increase sparsity of document embeddings
-        scores = np.log1p(np.log1p(np.maximum(pooled, 0.0)))
+        scores = np.log1p(np.log1p(np.maximum(np.max(logits, axis=1), 0)))
 
         if self.special_tokens_ids:
             scores[:, list(self.special_tokens_ids)] = 0.0
@@ -128,7 +130,7 @@ class IfSplade(SparseTextEmbeddingBase, OnnxTextModel[SparseEmbedding]):
         self.device_id: int | None = None
         if device_id is not None:
             self.device_id = device_id
-        elif self.device_ids is not None:
+        elif self.device_ids:
             self.device_id = self.device_ids[0]
 
         self.model_description = self._get_model_description(model_name)
@@ -227,7 +229,7 @@ class IfSplade(SparseTextEmbeddingBase, OnnxTextModel[SparseEmbedding]):
             yield SparseEmbedding.from_dict(embedding)
 
     @classmethod
-    def _get_worker_class(cls) -> Type[TextEmbeddingWorker[SparseEmbedding]]:
+    def _get_worker_class(cls) -> type[TextEmbeddingWorker[SparseEmbedding]]:
         return IfSpladeEmbeddingWorker
 
 

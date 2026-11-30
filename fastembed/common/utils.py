@@ -1,11 +1,12 @@
 import os
-import sys
 import re
+import sys
 import tempfile
 import unicodedata
-from pathlib import Path
+from collections.abc import Callable, Iterable
 from itertools import islice
-from typing import Callable, Iterable, TypeVar
+from pathlib import Path
+from typing import TypeVar
 
 import numpy as np
 from numpy.typing import NDArray
@@ -41,6 +42,17 @@ def mean_pooling(input_array: NumpyArray, attention_mask: NDArray[np.int64]) -> 
     sum_mask = np.sum(attention_mask, axis=1, keepdims=True)
     pooled_embeddings = sum_embeddings / np.maximum(sum_mask, 1e-9)
     return pooled_embeddings
+
+
+def first_token_pooling(
+    input_array: NumpyArray, attention_mask: NDArray[np.int64] | None
+) -> NumpyArray:
+    """Take the first non-padding token's embedding in each sequence."""
+    if attention_mask is None or np.all(attention_mask[:, 0]):
+        return input_array[:, 0]
+
+    first_token_indices = np.argmax(attention_mask, axis=1)
+    return input_array[np.arange(input_array.shape[0]), first_token_indices]
 
 
 def last_token_pooling(input_array: NumpyArray, attention_mask: NDArray[np.int64]) -> NumpyArray:
@@ -147,10 +159,50 @@ def define_cache_dir(cache_dir: str | None = None) -> Path:
     return cache_path
 
 
+# the CPU quota of the process's cgroup: v2 keeps "<quota> <period>" in one file, v1 in two
+CGROUP_V2_CPU_MAX = Path("/sys/fs/cgroup/cpu.max")
+CGROUP_V1_CPU_QUOTA = Path("/sys/fs/cgroup/cpu/cpu.cfs_quota_us")
+CGROUP_V1_CPU_PERIOD = Path("/sys/fs/cgroup/cpu/cpu.cfs_period_us")
+# the quota values of a cgroup without a CPU limit, in v2 and v1
+CGROUP_NO_QUOTA = ("max", "-1")
+
+
+def available_cpu_count() -> int:
+    """CPUs this process may use.
+
+    On Linux that's the smaller of the affinity mask (taskset, a container's cpuset) and the
+    cgroup CPU quota (`docker --cpus`, Kubernetes CPU limits), which `os.cpu_count()` ignores.
+    """
+    count = os.cpu_count() or 1
+    if not sys.platform.startswith("linux"):
+        return count
+    # separate tries, so that a failed affinity call (a sandbox may block it) keeps the quota
+    try:
+        # the cap keeps Python 3.13's PYTHON_CPU_COUNT override, which only os.cpu_count() honors
+        count = min(count, len(os.sched_getaffinity(0)))
+    except Exception:  # noqa: BLE001, S110
+        pass
+    quota = _cgroup_cpu_limit()
+    return count if quota is None else min(count, quota)
+
+
+def _cgroup_cpu_limit() -> int | None:
+    """Whole CPUs of the cgroup v2 or v1 quota, None without a quota or when it can't be read."""
+    try:
+        try:
+            quota, period = CGROUP_V2_CPU_MAX.read_text().split()
+        except Exception:  # no cgroup v2, or a cpu.max that can't be parsed  # noqa: BLE001
+            quota = CGROUP_V1_CPU_QUOTA.read_text().strip()
+            period = CGROUP_V1_CPU_PERIOD.read_text().strip()
+        if quota in CGROUP_NO_QUOTA:
+            return None
+        return max(1, int(quota) // int(period))
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def get_all_punctuation() -> set[str]:
-    return set(
-        chr(i) for i in range(sys.maxunicode) if unicodedata.category(chr(i)).startswith("P")
-    )
+    return {chr(i) for i in range(sys.maxunicode) if unicodedata.category(chr(i)).startswith("P")}
 
 
 def remove_non_alphanumeric(text: str) -> str:
