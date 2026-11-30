@@ -116,10 +116,6 @@ class ResizeAndPad(Transform):
         resample: Image.Resampling = Image.Resampling.BICUBIC,
     ):
         self.size = size
-        if isinstance(fill_color, int):
-            fill_color = (fill_color,) * 3
-        elif isinstance(fill_color, list):
-            fill_color = tuple(fill_color)
         self.fill_color = fill_color
         self.resample = resample
 
@@ -132,9 +128,22 @@ class ResizeAndPad(Transform):
             resized = image.resize(
                 (max(1, round(width / ratio)), max(1, round(height / ratio))), self.resample
             )
-            padded = Image.new("RGB", (self.size, self.size), self.fill_color)
-            padded.paste(
-                resized, ((self.size - resized.width) // 2, (self.size - resized.height) // 2)
+            left = (self.size - resized.width) // 2
+            top = (self.size - resized.height) // 2
+            channels = len(resized.getbands())
+            fill_color = self.fill_color
+            if isinstance(fill_color, int) and channels > 1:
+                fill_color = (fill_color,) * channels
+            elif isinstance(fill_color, (list, tuple)):
+                fill_color = tuple(fill_color)
+                if len(fill_color) == 1:
+                    fill_color *= channels
+                elif len(fill_color) != channels:
+                    raise ValueError(f"fill_color must have 1 or {channels} values")
+            padded = ImageOps.expand(
+                resized,
+                (left, top, self.size - resized.width - left, self.size - resized.height - top),
+                fill=fill_color,
             )
             result.append(padded)
         return result
@@ -404,10 +413,17 @@ class Compose:
             Compose: Image processor.
         """
         transforms: list[Transform] = []
-        cls._get_convert_to_rgb(transforms, config)
+        resize_before_rgb = config.get(
+            "image_processor_type"
+        ) == "JinaCLIPImageProcessor" and config.get("resize_mode") in ("longest", "squash")
+        if not resize_before_rgb:
+            cls._get_convert_to_rgb(transforms, config)
         cls._get_resize(transforms, config)
         cls._get_pad2square(transforms, config)
         cls._get_center_crop(transforms, config)
+        if resize_before_rgb:
+            # Keep alpha through resampling, as in Jina's reference transform.
+            cls._get_convert_to_rgb(transforms, config)
         cls._get_pil2ndarray(transforms, config)
         cls._get_image_splitting(transforms, config)
         cls._get_rescale(transforms, config)

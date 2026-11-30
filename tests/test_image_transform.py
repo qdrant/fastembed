@@ -3,7 +3,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from PIL import Image
+from PIL import Image, ImageOps
 
 from fastembed.common.preprocessor_utils import load_preprocessor
 from fastembed.image.transform.functional import normalize, resize
@@ -251,3 +251,77 @@ def test_jina_shortest_keeps_center_crop(explicit_mode: bool) -> None:
     result = processor([Image.fromarray(pixels)])[0]
 
     np.testing.assert_array_equal(result, pixels[:, 2:6].transpose(2, 0, 1))
+
+
+@pytest.mark.parametrize("resize_mode", ["squash", "longest"])
+def test_jina_resizes_rgba_before_converting_to_rgb(resize_mode: str) -> None:
+    image = Image.new("RGBA", (2, 1))
+    image.putdata([(255, 0, 0, 0), (0, 0, 255, 255)])
+    processor = Compose.from_config(
+        {
+            "image_processor_type": "JinaCLIPImageProcessor",
+            "resize_mode": resize_mode,
+            "size": 4,
+            "interpolation": "bilinear",
+            "do_rescale": False,
+        }
+    )
+
+    result = processor([image])[0]
+
+    # Pillow resizes RGBA using premultiplied alpha: the transparent red cannot bleed.
+    expected = np.zeros((3, 4, 4), dtype=np.uint8)
+    if resize_mode == "squash":
+        expected[2] = [0, 255, 255, 255]
+    else:
+        expected[2, 1:3] = [0, 255, 255, 255]
+    np.testing.assert_array_equal(result, expected)
+
+
+@pytest.mark.parametrize("mode", ["RGB", "RGBA", "L", "LA", "CMYK", "P", "1", "F"])
+@pytest.mark.parametrize("resize_mode", ["squash", "longest"])
+def test_jina_resize_converts_other_image_modes_after_resizing(
+    mode: str, resize_mode: str
+) -> None:
+    pixels = np.arange(48, dtype=np.uint8).reshape(2, 8, 3)
+    image = Image.fromarray(pixels).convert(mode)
+    processor = Compose.from_config(
+        {
+            "image_processor_type": "JinaCLIPImageProcessor",
+            "resize_mode": resize_mode,
+            "size": 4,
+            "fill_color": 17,
+            "interpolation": "bilinear",
+            "do_rescale": False,
+        }
+    )
+
+    result = processor([image])[0]
+
+    if resize_mode == "squash":
+        expected = image.resize((4, 4), Image.Resampling.BILINEAR)
+    else:
+        expected = image.resize((4, 1), Image.Resampling.BILINEAR)
+        channels = len(image.getbands())
+        fill = (17,) * channels if channels > 1 else 17
+        expected = ImageOps.expand(expected, (0, 1, 0, 2), fill=fill)
+    np.testing.assert_array_equal(result, np.asarray(expected.convert("RGB")).transpose(2, 0, 1))
+
+
+@pytest.mark.parametrize("explicit_mode", [False, True])
+def test_jina_shortest_keeps_existing_rgba_conversion_order(explicit_mode: bool) -> None:
+    image = Image.new("RGBA", (2, 1))
+    image.putdata([(255, 0, 0, 0), (0, 0, 255, 255)])
+    config = {
+        "image_processor_type": "JinaCLIPImageProcessor",
+        "size": 4,
+        "interpolation": "bilinear",
+        "do_rescale": False,
+    }
+    if explicit_mode:
+        config["resize_mode"] = "shortest"
+
+    result = Compose.from_config(config)([image])[0]
+
+    expected = image.convert("RGB").resize((8, 4), Image.Resampling.BILINEAR).crop((2, 0, 6, 4))
+    np.testing.assert_array_equal(result, np.asarray(expected).transpose(2, 0, 1))
