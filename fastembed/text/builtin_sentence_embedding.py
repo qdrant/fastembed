@@ -1,11 +1,10 @@
-from typing import Any, Iterable, Type
+from collections.abc import Iterable
+from typing import Any
 
-
-from fastembed.common.types import NumpyArray
-from fastembed.common.onnx_model import OnnxOutputContext
-from fastembed.text.onnx_embedding import OnnxTextEmbedding, OnnxTextEmbeddingWorker
 from fastembed.common.model_description import DenseModelDescription, ModelSource
-
+from fastembed.common.onnx_model import OnnxOutputContext
+from fastembed.common.types import NumpyArray
+from fastembed.text.onnx_embedding import OnnxTextEmbedding, OnnxTextEmbeddingWorker
 
 supported_builtin_sentence_embedding_models: list[DenseModelDescription] = [
     DenseModelDescription(
@@ -46,7 +45,7 @@ class BuiltinSentenceEmbedding(OnnxTextEmbedding):
     """Builtin Sentence Embedding uses built-in pooling and normalization of underlying onnx models"""
 
     @classmethod
-    def _get_worker_class(cls) -> Type[OnnxTextEmbeddingWorker]:
+    def _get_worker_class(cls) -> type[OnnxTextEmbeddingWorker]:
         return BuiltinSentenceEmbeddingWorker
 
     @classmethod
@@ -66,7 +65,7 @@ class BuiltinSentenceEmbedding(OnnxTextEmbedding):
     def _run_model(
         self, onnx_input: dict[str, Any], onnx_output_names: list[str] | None = None
     ) -> NumpyArray:
-        return self.model.run(onnx_output_names, onnx_input)[1]  # type: ignore[union-attr]
+        return self._run_model_with_shrinkage(onnx_output_names, onnx_input)[1]
 
 
 class BuiltinSentenceEmbeddingWorker(OnnxTextEmbeddingWorker):

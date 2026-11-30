@@ -207,10 +207,9 @@ class TextEmbedding(TextEmbeddingBase):
                 If 0, use all available cores.
                 If None, don't use data-parallel processing, use default onnxruntime threading instead.
             inference_workers (via **kwargs):
-                Number of concurrent batches for CPU-only ONNX text inference.
-                Defaults to 1, preserving the existing serial behavior.
-                Cannot be combined with parallel. Performance depends on
-                document length, batch size, and ONNX Runtime thread settings.
+                Concurrent inference batches for CPU-only ONNX text sessions.
+                Defaults to 1, preserving serial execution. Not compatible with parallel.
+                Throughput depends on document lengths, batch sizes, and ONNX Runtime threading.
 
         Returns:
             List of embeddings, one per document

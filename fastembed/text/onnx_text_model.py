@@ -1,7 +1,6 @@
-import os
 from collections import deque
-from collections.abc import Iterable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
+from collections.abc import Iterable, Sequence
 from multiprocessing import get_all_start_methods
 from pathlib import Path
 from typing import Any
@@ -13,7 +12,13 @@ from tokenizers import Encoding, Tokenizer
 from fastembed.common.onnx_model import EmbeddingWorker, OnnxModel, OnnxOutputContext, T
 from fastembed.common.preprocessor_utils import load_tokenizer
 from fastembed.common.types import Device, NumpyArray, OnnxProvider
-from fastembed.common.utils import iter_batch, iter_length_sorted_batches, restore_order
+from fastembed.common.utils import (
+    available_core_count,
+    iter_batch,
+    iter_length_sorted_batches,
+    iter_length_sorted_windows,
+    restore_order,
+)
 from fastembed.parallel_processor import ParallelWorkerPool
 
 
@@ -122,7 +127,7 @@ class OnnxTextModel(OnnxModel[T]):
     def _run_model(
         self, onnx_input: dict[str, Any], onnx_output_names: list[str] | None = None
     ) -> NumpyArray:
-        return self.model.run(onnx_output_names, onnx_input)[0]  # type: ignore[union-attr]
+        return self._run_model_with_shrinkage(onnx_output_names, onnx_input)[0]
 
     def _embed_cpu_batches_concurrently(
         self,
@@ -196,7 +201,6 @@ class OnnxTextModel(OnnxModel[T]):
         inference_workers: int = 1,
         **kwargs: Any,
     ) -> Iterable[T]:
-        # Preserve the old single-session code path unless explicitly requested.
         if (
             isinstance(inference_workers, bool)
             or not isinstance(inference_workers, int)
@@ -232,17 +236,19 @@ class OnnxTextModel(OnnxModel[T]):
                         indices,
                         self._post_process_onnx_output(self.onnx_embed(batch, **kwargs), **kwargs),
                     )
-                    for indices, batch in iter_length_sorted_batches(
-                        documents,
-                        batch_size,
-                        self._token_count,
-                        max_batch_tokens=self._batch_token_budget(),
-                        attention_heads=self._attention_heads,
+                    for indices, batch in self._shrink_at_window_ends(
+                        iter_length_sorted_windows(
+                            documents,
+                            batch_size,
+                            self._token_count,
+                            max_batch_tokens=self._batch_token_budget(),
+                            attention_heads=self._attention_heads,
+                        )
                     )
                 )
         else:
             if parallel == 0:
-                parallel = os.cpu_count()
+                parallel = available_core_count()
 
             start_method = "forkserver" if "forkserver" in get_all_start_methods() else "spawn"
             params = {
