@@ -396,6 +396,8 @@ class OnnxTextEmbedding(TextEmbeddingBase, OnnxTextModel[NumpyArray]):
         kwargs = super()._get_worker_init_kwargs()
         if self._coreml_lengths is not None:
             kwargs["coreml_lengths"] = self._coreml_lengths
+        if self._max_batch_tokens is not None:
+            kwargs["max_batch_tokens"] = self._max_batch_tokens
         return kwargs
 
     def _run_session(
