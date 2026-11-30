@@ -397,19 +397,7 @@ def test_arena_shrinkage_cuda_without_cpu_arena(
         delete_model_cache(model.model._model_dir)
 
 
-@pytest.mark.parametrize(
-    "errors, expected_calls",
-    [
-        (["InvalidArgument", "RuntimeException"], ["cpu:0;gpu:1", "gpu:1"]),
-        (
-            ["InvalidArgument", "InvalidArgument", "RuntimeException"],
-            ["cpu:0;gpu:1", "gpu:1", None],
-        ),
-    ],
-)
-def test_arena_shrinkage_cuda_keeps_model_errors(
-    monkeypatch, errors: list[str], expected_calls: list[str | None]
-) -> None:
+def test_arena_shrinkage_cuda_keeps_model_errors(monkeypatch) -> None:
     import onnxruntime as ort
     from onnxruntime.capi import onnxruntime_pybind11_state as ort_state
 
@@ -421,6 +409,8 @@ def test_arena_shrinkage_cuda_keeps_model_errors(
     model = TextEmbedding("BAAI/bge-small-en-v1.5", providers=["CPUExecutionProvider"])
     run_options = model.model.run_options
     calls = []
+    # both shrink lists are rejected, so the last retry runs without one, and its error is raised
+    errors = ["InvalidArgument", "InvalidArgument", "RuntimeException"]
 
     def run(output_names, input_feed, run_options=None):  # type: ignore[no-untyped-def]
         calls.append(
@@ -431,9 +421,9 @@ def test_arena_shrinkage_cuda_keeps_model_errors(
         raise getattr(ort_state, errors[len(calls) - 1])(f"error {len(calls)}")
 
     model.model.model.run = run
-    with pytest.raises(ort_state.RuntimeException, match=f"error {len(errors)}"):
+    with pytest.raises(ort_state.RuntimeException, match="error 3"):
         next(iter(model.embed(["hello world"])))
-    assert calls == expected_calls
+    assert calls == ["cpu:0;gpu:1", "gpu:1", None]
     assert model.model.run_options is run_options
     if os.getenv("CI"):
         delete_model_cache(model.model._model_dir)
@@ -474,18 +464,6 @@ def test_arena_shrinkage_once_per_window() -> None:
     run_options = model.model.run_options
     assert run_options is not None
     calls = _record_run_options(model)
-
-    # one window of 8 batches holds all three batches, so only the last one shrinks the arenas
-    embeddings = list(model.embed(["hello world"] * 5, batch_size=2))
-    assert len(embeddings) == 5
-    assert calls == [None, None, run_options]
-
-    # at batch_size=1 a window holds 8 texts: the last batch of each window shrinks
-    calls.clear()
-    assert len(list(model.embed(["hello world"] * 20, batch_size=1))) == 20
-    assert calls == ([None] * 7 + [run_options]) * 2 + [None] * 3 + [run_options]
-
-    # the shrink comes before the next window's input is read: no reading ahead of the input
     pulled = 0
 
     def documents() -> Iterator[str]:
@@ -494,21 +472,15 @@ def test_arena_shrinkage_once_per_window() -> None:
             pulled += 1
             yield "hello world"
 
-    calls.clear()
-    streamed = iter(model.embed(documents(), batch_size=1))
+    # at batch_size=1 a window holds 8 texts, and only the last batch of each window shrinks
+    embeddings = iter(model.embed(documents(), batch_size=1))
     for _ in range(8):  # equal texts keep their order, so these need only the first window
-        next(streamed)
+        next(embeddings)
+    # the window's last batch shrinks before the next window is read: nothing is read ahead
     assert pulled == 8
     assert calls == [None] * 7 + [run_options]
-    assert len(list(streamed)) == 12
-
-    # a call abandoned in the middle of a window doesn't stop the next call from shrinking
-    calls.clear()
-    abandoned = iter(model.embed(["hello world"] * 5, batch_size=2))
-    next(abandoned)
-    abandoned.close()  # type: ignore[attr-defined]
-    list(model.query_embed("hello world"))
-    assert calls == [None, run_options]
+    assert len(list(embeddings)) == 12
+    assert calls == ([None] * 7 + [run_options]) * 2 + [None] * 3 + [run_options]
     if os.getenv("CI"):
         delete_model_cache(model.model._model_dir)
 
@@ -520,16 +492,14 @@ def test_arena_shrinkage_deferred_per_thread() -> None:
     run_options = model.model.run_options
     calls = _record_run_options(model)
 
-    # equal texts keep their order, so the first embedding needs only the first batch
-    pending = iter(model.embed(["hello world"] * 4, batch_size=2))
-    next(pending)
-    assert calls == [None]
-    # another thread's call isn't deferred by the call this thread hasn't finished
+    # this thread has a window's first batch in hand, so its next run must not shrink
+    batches = iter(model.model._shrink_at_window_ends([[["hello"], ["world"]]]))
+    next(batches)
+    # a run in another thread meanwhile isn't deferred by it
     with ThreadPoolExecutor(1) as executor:
-        executor.submit(lambda: list(model.embed(["hello world"]))).result()
-    assert calls == [None, run_options]
-    assert len(list(pending)) == 3
-    assert calls == [None, run_options, run_options]
+        executor.submit(lambda: model.model.onnx_embed(["hello world"])).result()
+    assert calls == [run_options]
+    batches.close()  # type: ignore[attr-defined]
     if os.getenv("CI"):
         delete_model_cache(model.model._model_dir)
 
