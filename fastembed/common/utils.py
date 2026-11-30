@@ -165,6 +165,8 @@ CGROUP_V1_CPU_QUOTA = Path("/sys/fs/cgroup/cpu/cpu.cfs_quota_us")
 CGROUP_V1_CPU_PERIOD = Path("/sys/fs/cgroup/cpu/cpu.cfs_period_us")
 # the quota values of a cgroup without a CPU limit, in v2 and v1
 CGROUP_NO_QUOTA = ("max", "-1")
+# a directory per CPU; topology/thread_siblings_list names the CPUs sharing its core (hyperthreads)
+CPU_SYSFS = Path("/sys/devices/system/cpu")
 
 
 def available_cpu_count() -> int:
@@ -184,6 +186,48 @@ def available_cpu_count() -> int:
         pass
     quota = _cgroup_cpu_limit()
     return count if quota is None else min(count, quota)
+
+
+def available_core_count() -> int:
+    """Cores this process may use: `available_cpu_count()`, but on Linux at most one per core of
+    the allowed CPUs, counting a core's hyperthreads once.
+
+    For onnxruntime threads and workers: on a host with hyperthreads, one per core ran faster than
+    one per hyperthread unless only a few cores were allowed, and workers need half the memory.
+    """
+    count = available_cpu_count()
+    cores = allowed_core_count()
+    return count if cores is None else min(count, cores)
+
+
+def allowed_core_count() -> int | None:
+    """Cores behind the CPUs this process may use, counting a core's hyperthreads once; None off
+    Linux or when sysfs can't be read."""
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        cpus: Iterable[int] | None = os.sched_getaffinity(0)
+    except Exception:  # a sandbox may block the call: count every core  # noqa: BLE001
+        cpus = None
+    return _core_count(cpus)
+
+
+def _core_count(cpus: Iterable[int] | None) -> int | None:
+    """Cores behind the given CPUs (every CPU when None), None when sysfs can't be read."""
+    try:
+        if cpus is None:
+            paths = list(CPU_SYSFS.glob("cpu[0-9]*"))
+        else:
+            paths = [CPU_SYSFS / f"cpu{cpu}" for cpu in cpus]
+        cores = set()
+        for path in paths:
+            try:
+                cores.add((path / "topology" / "thread_siblings_list").read_text().strip())
+            except Exception:  # an offline CPU has no topology  # noqa: BLE001, S112
+                continue
+        return len(cores) or None
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _cgroup_cpu_limit() -> int | None:
