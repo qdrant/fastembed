@@ -93,15 +93,18 @@ ATTENTION_LENGTH = 512
 ATTENTION_HEADS = 16
 
 
-def iter_length_sorted_batches(
+def iter_length_sorted_windows(
     texts: Iterable[T],
     batch_size: int,
     token_count: Callable[[T], int],
     window_batches: int = 8,
     max_batch_tokens: int | None = None,
     attention_heads: int | None = None,
-) -> Iterable[tuple[list[int], list[T]]]:
+) -> Iterable[list[tuple[list[int], list[T]]]]:
     """Batch texts of similar length together, sorting within windows of `window_batches` batches.
+
+    Yields the batches of one window at a time, as (indices in `texts`, texts) pairs; the texts of
+    the next window are read only after that.
 
     A larger window saves more padding, but reads more texts ahead and delays the first output.
     Length is the token count after truncation, so truncated texts tie and keep their order.
@@ -120,6 +123,7 @@ def iter_length_sorted_batches(
     for window in iter_batch(texts, batch_size * window_batches):
         lengths = [token_count(text) for text in window]
         order = sorted(range(len(window)), key=lambda i: lengths[i], reverse=True)
+        batches = []
         start = 0
         while start < len(order):
             size = batch_size
@@ -130,9 +134,25 @@ def iter_length_sorted_batches(
                     budget = max_batch_tokens * ATTENTION_HEADS // heads
                 size = max(1, min(size, budget // longest))
             indices = order[start : start + size]
-            yield [offset + i for i in indices], [window[i] for i in indices]
+            batches.append(([offset + i for i in indices], [window[i] for i in indices]))
             start += size
+        yield batches
         offset += len(window)
+
+
+def iter_length_sorted_batches(
+    texts: Iterable[T],
+    batch_size: int,
+    token_count: Callable[[T], int],
+    window_batches: int = 8,
+    max_batch_tokens: int | None = None,
+    attention_heads: int | None = None,
+) -> Iterable[tuple[list[int], list[T]]]:
+    """The batches of `iter_length_sorted_windows`, one at a time."""
+    for window in iter_length_sorted_windows(
+        texts, batch_size, token_count, window_batches, max_batch_tokens, attention_heads
+    ):
+        yield from window
 
 
 def restore_order(indexed_outputs: Iterable[tuple[list[int], Iterable[T]]]) -> Iterable[T]:

@@ -15,6 +15,7 @@ from fastembed.common.utils import (
     available_cpu_count,
     iter_batch,
     iter_length_sorted_batches,
+    iter_length_sorted_windows,
     restore_order,
 )
 from fastembed.parallel_processor import ParallelWorkerPool
@@ -125,7 +126,7 @@ class OnnxTextModel(OnnxModel[T]):
     def _run_model(
         self, onnx_input: dict[str, Any], onnx_output_names: list[str] | None = None
     ) -> NumpyArray:
-        return self.model.run(onnx_output_names, onnx_input)[0]  # type: ignore[union-attr]
+        return self._run_model_with_shrinkage(onnx_output_names, onnx_input)[0]
 
     def _embed_documents(
         self,
@@ -159,12 +160,14 @@ class OnnxTextModel(OnnxModel[T]):
                     indices,
                     self._post_process_onnx_output(self.onnx_embed(batch, **kwargs), **kwargs),
                 )
-                for indices, batch in iter_length_sorted_batches(
-                    documents,
-                    batch_size,
-                    self._token_count,
-                    max_batch_tokens=self._batch_token_budget(),
-                    attention_heads=self._attention_heads,
+                for indices, batch in self._shrink_at_window_ends(
+                    iter_length_sorted_windows(
+                        documents,
+                        batch_size,
+                        self._token_count,
+                        max_batch_tokens=self._batch_token_budget(),
+                        attention_heads=self._attention_heads,
+                    )
                 )
             )
         else:

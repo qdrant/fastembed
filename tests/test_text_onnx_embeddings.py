@@ -1,11 +1,12 @@
 import os
 import platform
+from collections.abc import Iterator
 from contextlib import contextmanager
 
 import numpy as np
 import pytest
 
-from fastembed.common.onnx_model import OnnxOutputContext
+from fastembed.common.onnx_model import OnnxModel, OnnxOutputContext
 from fastembed.text.custom_text_embedding import CustomTextEmbedding
 from fastembed.text.last_token_normalized_embedding import LastTokenNormalizedEmbedding
 from fastembed.text.onnx_embedding import OnnxTextEmbedding
@@ -261,6 +262,104 @@ def test_external_data_model(model_cache) -> None:
 
     canonical_vector = CANONICAL_VECTOR_VALUES[model_name]
     assert np.allclose(embedding[: canonical_vector.shape[0]], canonical_vector, atol=1e-3)
+
+
+def _record_run_options(onnx_model: OnnxModel) -> list:
+    session = onnx_model.model
+    session_run = session.run
+    calls = []
+
+    def run(output_names, input_feed, run_options=None):  # type: ignore[no-untyped-def]
+        calls.append(run_options)
+        return session_run(output_names, input_feed, run_options)
+
+    session.run = run
+    return calls
+
+
+@pytest.mark.parametrize("enable_cpu_mem_arena", [True, False])
+def test_arena_shrinkage(enable_cpu_mem_arena: bool) -> None:
+    model_name = "BAAI/bge-small-en-v1.5"
+    model = TextEmbedding(
+        model_name, providers=["CPUExecutionProvider"], enable_cpu_mem_arena=enable_cpu_mem_arena
+    )
+    assert model.model.model.get_session_options().enable_mem_pattern is False
+    run_options = model.model.run_options
+    if enable_cpu_mem_arena:
+        assert run_options is not None
+        assert run_options.get_run_config_entry("memory.enable_memory_arena_shrinkage") == "cpu:0"
+    else:
+        assert run_options is None
+    calls = _record_run_options(model.model)
+
+    embedding = next(iter(model.embed(["hello world"])))
+    canonical_vector = CANONICAL_VECTOR_VALUES[model_name]
+    assert np.allclose(embedding[: canonical_vector.shape[0]], canonical_vector, atol=1e-3)
+    assert calls == [run_options]
+    if os.getenv("CI"):
+        delete_model_cache(model.model._model_dir)
+
+
+def test_arena_shrinkage_without_arena() -> None:
+    import onnxruntime as ort
+
+    model_name = "BAAI/bge-small-en-v1.5"
+    model = TextEmbedding(
+        model_name, providers=["CPUExecutionProvider"], enable_cpu_mem_arena=False
+    )
+    # onnxruntime rejects a shrink list naming an arena it doesn't have, as in builds without one
+    rejected = ort.RunOptions()
+    rejected.add_run_config_entry("memory.enable_memory_arena_shrinkage", "cpu:0")
+    model.model.run_options = rejected
+    calls = _record_run_options(model.model)
+
+    embedding = next(iter(model.embed(["hello world"])))
+    canonical_vector = CANONICAL_VECTOR_VALUES[model_name]
+    assert np.allclose(embedding[: canonical_vector.shape[0]], canonical_vector, atol=1e-3)
+    assert calls == [rejected, None]
+    assert model.model.run_options is None
+    if os.getenv("CI"):
+        delete_model_cache(model.model._model_dir)
+
+
+def test_arena_shrinkage_once_per_window() -> None:
+    model = TextEmbedding("BAAI/bge-small-en-v1.5", providers=["CPUExecutionProvider"])
+    run_options = model.model.run_options
+    assert run_options is not None
+    calls = _record_run_options(model.model)
+    pulled = 0
+
+    def documents() -> Iterator[str]:
+        nonlocal pulled
+        for _ in range(20):
+            pulled += 1
+            yield "hello world"
+
+    # at batch_size=1 a window holds 8 texts, and only the last batch of each window shrinks
+    embeddings = iter(model.embed(documents(), batch_size=1))
+    for _ in range(8):  # equal texts keep their order, so these need only the first window
+        next(embeddings)
+    # the window's last batch shrinks before the next window is read: nothing is read ahead
+    assert pulled == 8
+    assert calls == [None] * 7 + [run_options]
+    assert len(list(embeddings)) == 12
+    assert calls == ([None] * 7 + [run_options]) * 2 + [None] * 3 + [run_options]
+    if os.getenv("CI"):
+        delete_model_cache(model.model._model_dir)
+
+
+def test_arena_shrinkage_skipped_in_workers() -> None:
+    from fastembed.common.utils import define_cache_dir
+    from fastembed.text.onnx_embedding import OnnxTextEmbeddingWorker
+
+    # a parallel worker stops at the end of its call, which frees its memory anyway
+    worker = OnnxTextEmbeddingWorker("BAAI/bge-small-en-v1.5", str(define_cache_dir()))
+    assert worker.model.run_options is not None
+    calls = _record_run_options(worker.model)
+    assert len(list(worker.process([(0, ["hello world"]), (1, ["hello world"])]))) == 2
+    assert calls == [None, None]
+    if os.getenv("CI"):
+        delete_model_cache(worker.model._model_dir)
 
 
 def test_quantized_model_reports_onnxruntime_requirement(monkeypatch) -> None:

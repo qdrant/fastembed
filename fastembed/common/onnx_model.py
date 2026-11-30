@@ -3,6 +3,7 @@ import json
 import os
 import platform
 import sys
+import threading
 import warnings
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -14,6 +15,7 @@ import numpy as np
 import onnxruntime as ort
 from loguru import logger
 from numpy.typing import NDArray
+from onnxruntime.capi.onnxruntime_pybind11_state import InvalidArgument
 from tokenizers import Tokenizer
 
 from fastembed.common.onnx_external_data import ONNX_SNAPSHOTS_DIR, link_external_data
@@ -29,6 +31,10 @@ if os.environ.get("ORT_DISABLE_TELEMETRY", "1").lower() not in ("0", "false") an
 
 # Holds type of the embedding result
 T = TypeVar("T")
+# A batch of model inputs
+B = TypeVar("B")
+
+_SHRINKAGE_KEY = "memory.enable_memory_arena_shrinkage"
 
 
 @cache
@@ -144,6 +150,9 @@ class OnnxModel(Generic[T]):
     _model_dir: Path
     # the `max_batch_tokens` model option, see `_batch_token_budget`
     _max_batch_tokens: int | None = None
+    run_options: ort.RunOptions | None = None
+    # False in parallel workers: a worker stops at the end of its call, which frees all its memory
+    _shrink_arenas: bool = True
 
     @classmethod
     def _get_worker_class(cls) -> type["EmbeddingWorker[T]"]:
@@ -255,6 +264,10 @@ class OnnxModel(Generic[T]):
 
         so = ort.SessionOptions()
         so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        # onnxruntime plans and caches a memory layout for every new input shape, but fastembed's
+        # shapes change with almost every batch (padded text lengths, a shorter last batch), so
+        # the plans are rarely reused and only make the memory arenas grow.
+        so.enable_mem_pattern = False
 
         if threads is not None:
             so.intra_op_num_threads = threads
@@ -288,11 +301,102 @@ class OnnxModel(Generic[T]):
                     "again with HF_HUB_DISABLE_SHARED_BLOBS=1."
                 )
             raise
+        self.run_options = self._shrink_run_options(self._arenas_to_shrink(so))
         if "CUDAExecutionProvider" in requested_provider_names:
             assert self.model is not None
             current_providers = self.model.get_providers()
             if "CUDAExecutionProvider" not in current_providers:
                 warnings.warn(cuda_fallback_message(current_providers), RuntimeWarning)
+
+    def _arenas_to_shrink(self, so: ort.SessionOptions) -> list[str]:
+        # onnxruntime rejects "cpu:0" in the list when the CPU arena is off.
+        arenas = ["cpu:0"] if so.enable_cpu_mem_arena else []
+        cuda_options = self.model.get_provider_options().get("CUDAExecutionProvider")  # type: ignore[union-attr]
+        if cuda_options is None:
+            return arenas
+        # An external CUDA allocator replaces the CUDA arena, so there is nothing to shrink.
+        external_allocator = all(
+            cuda_options.get(name, "0") != "0"
+            for name in ("gpu_external_alloc", "gpu_external_free")
+        )
+        # Shrinkage could free memory that a captured CUDA graph uses again in later runs.
+        cuda_graph = cuda_options.get("enable_cuda_graph", "0") != "0"
+        if not external_allocator and not cuda_graph:
+            arenas.append(f"gpu:{cuda_options['device_id']}")
+        return arenas
+
+    @staticmethod
+    def _shrink_run_options(arenas: list[str]) -> ort.RunOptions | None:
+        if not arenas:
+            return None
+        run_options = ort.RunOptions()
+        run_options.add_run_config_entry(_SHRINKAGE_KEY, ";".join(arenas))
+        return run_options
+
+    def _run_state(self) -> threading.local:
+        # per thread, so that concurrent calls on one model don't defer each other's shrinkage
+        return self.__dict__.setdefault("_thread_run_state", threading.local())
+
+    def _shrink_at_window_ends(self, windows: Iterable[list[B]]) -> Iterable[B]:
+        """Yield the batches of each window so that only a window's last batch shrinks the arenas.
+
+        Without this, every run shrinks the arenas, which frees memory that the next batch
+        allocates again and costs time. A window's input is read before its first batch runs, so
+        its last batch is the last run before fastembed reads more input or the call ends:
+        shrinking there still releases the memory whenever a call ends or waits for input, and
+        needs no reading ahead.
+        """
+        try:
+            for window in windows:
+                for i, batch in enumerate(window):
+                    # looked up at every batch: a generator can be resumed from another thread
+                    self._run_state().defer_shrinkage = i < len(window) - 1
+                    yield batch
+        finally:
+            # a batch that was yielded but never ran must not defer another call's shrinkage
+            self._run_state().defer_shrinkage = False
+
+    def _run_model_with_shrinkage(
+        self, output_names: list[str] | None, onnx_input: dict[str, Any]
+    ) -> list[Any]:
+        # a deferral applies to the next run only, so that a run outside the window, e.g. a query
+        # between two batches of a paused call, still shrinks
+        state = self._run_state()
+        defer = getattr(state, "defer_shrinkage", False)
+        state.defer_shrinkage = False
+        run_options = None if defer or not self._shrink_arenas else self.run_options
+        try:
+            return self.model.run(output_names, onnx_input, run_options)  # type: ignore[union-attr]
+        except InvalidArgument:
+            if run_options is None:
+                raise
+            # Builds with jemalloc, mimalloc, AddressSanitizer, or 32 bits have no CPU arena and
+            # reject "cpu:0", and Python can't detect them, so retry without "cpu:0". The GPU
+            # entries come from fastembed's own checks; if onnxruntime rejects them as well,
+            # retry without the list.
+            arenas = run_options.get_run_config_entry(_SHRINKAGE_KEY).split(";")
+            accepted = [arena for arena in arenas if arena != "cpu:0"]
+            if accepted == arenas:
+                accepted = []
+            fallback = self._shrink_run_options(accepted)
+            try:
+                outputs = self.model.run(output_names, onnx_input, fallback)  # type: ignore[union-attr]
+            except InvalidArgument:
+                if fallback is None:
+                    raise
+                accepted, fallback = [], None
+                outputs = self.model.run(output_names, onnx_input)  # type: ignore[union-attr]
+            releases = (
+                f"releases arena memory only for {';'.join(accepted)}"
+                if accepted
+                else "doesn't release arena memory"
+            )
+            logger.warning(
+                f"onnxruntime rejected the memory arena shrink list {';'.join(arenas)}, so "
+                f"fastembed {releases}."
+            )
+            self.run_options = fallback
+            return outputs
 
     @classmethod
     def _select_exposed_session_options(cls, model_kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -365,6 +469,7 @@ class EmbeddingWorker(Worker, Generic[T]):
         **kwargs: Any,
     ):
         self.model = self.init_embedding(model_name, cache_dir, **kwargs)
+        self.model._shrink_arenas = False
 
     @classmethod
     def start(cls, model_name: str, cache_dir: str, **kwargs: Any) -> "EmbeddingWorker[T]":
