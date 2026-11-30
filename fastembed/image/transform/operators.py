@@ -410,12 +410,17 @@ class Compose:
             # HF defaults do_resize to True for ConvNeXT; it also gates the coupled crop
             if not config.get("do_resize", True):
                 return
-            if "size" in config and "shortest_edge" not in config["size"]:
+            size = config["size"]
+            if isinstance(size, int):
+                size = {"shortest_edge": size}
+            if "shortest_edge" not in size:
                 raise ValueError(
-                    f"Size dictionary must contain 'shortest_edge' key. Got {config['size'].keys()}"
+                    f"Size dictionary must contain 'shortest_edge' key. Got {size.keys()}"
                 )
-            shortest_edge = config["size"]["shortest_edge"]
+            shortest_edge = size["shortest_edge"]
             crop_pct = config.get("crop_pct", 0.875)
+            if crop_pct is None:
+                crop_pct = 0.875
             if shortest_edge < 384:
                 # maintain same ratio, resizing shortest edge to shortest_edge/crop_pct
                 resize_shortest_edge = int(shortest_edge / crop_pct)
