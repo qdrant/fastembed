@@ -13,7 +13,7 @@ from typing import Any, Generic, TypeVar
 
 import requests
 from huggingface_hub import constants, list_repo_tree, model_info, snapshot_download
-from huggingface_hub.file_download import repo_folder_name
+from huggingface_hub.file_download import REGEX_COMMIT_HASH, repo_folder_name
 from huggingface_hub.hf_api import RepoFile
 from huggingface_hub.utils import (
     HFValidationError,
@@ -392,22 +392,19 @@ class ModelManagement(Generic[T]):
             revision=kwargs.get("revision"),
             timeout=constants.HF_HUB_ETAG_TIMEOUT,
         ).sha
-        repo_tree = list(
-            list_repo_tree(
-                hf_source_repo, revision=repo_revision, repo_type="model", recursive=True
-            )
-        )
-
         allowed_extensions = {Path(pattern).suffix for pattern in allow_patterns}
-        repo_files = (
-            [
+
+        def _list_repo_files(revision: str | None) -> list[RepoFile]:
+            repo_tree = list_repo_tree(
+                hf_source_repo, revision=revision, repo_type="model", recursive=True
+            )
+            return [
                 f
                 for f in repo_tree
                 if isinstance(f, RepoFile) and Path(f.path).suffix in allowed_extensions
             ]
-            if repo_tree
-            else []
-        )
+
+        repo_files = _list_repo_files(repo_revision)
 
         verified_metadata = False
 
@@ -442,6 +439,13 @@ class ModelManagement(Generic[T]):
             # result is <cache_dir>/.../snapshots/<revision>. Only the revision is taken from
             # it: the hub resolves cache_dir, so the rest of the path may not match ours.
             downloaded_revision = Path(result).name
+            # the branch can move between model_info and snapshot_download, so the sizes
+            # must come from the commit that was actually downloaded. A name that is not a
+            # commit hash means the files went elsewhere, e.g. a local_dir.
+            if downloaded_revision != repo_revision and REGEX_COMMIT_HASH.match(
+                downloaded_revision
+            ):
+                repo_files = _list_repo_files(downloaded_revision)
             metadata = _collect_file_metadata(snapshot_dir, downloaded_revision, repo_files)
 
             download_successful = _verify_files_from_metadata(

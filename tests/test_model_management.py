@@ -172,6 +172,45 @@ def test_online_download_uses_requested_revision_for_metadata_and_files(
     assert result == str(repo_dir / "snapshots" / ("a" * 40))
 
 
+def test_online_download_checks_sizes_of_the_commit_actually_downloaded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # main moves from commit A to commit B between model_info and snapshot_download
+    old, new = "a" * 40, "b" * 40
+    blobs = {old: b"old model", new: b"new model, a different size"}
+    repo_dir = tmp_path / "models--qdrant--fake-onnx"
+    listed: list[str] = []
+
+    def fake_model_info(repo_id: str, revision: Any = None, **kw: Any) -> SimpleNamespace:
+        return SimpleNamespace(sha=old)
+
+    def fake_list_repo_tree(repo_id: str, revision: str, **kw: Any) -> list[RepoFile]:
+        listed.append(revision)
+        return [RepoFile(path="model.onnx", size=len(blobs[revision]), oid=revision)]
+
+    def fake_snapshot_download(revision: Any = None, **kw: Any) -> str:
+        snapshot = repo_dir / "snapshots" / new
+        snapshot.mkdir(parents=True)
+        (snapshot / "model.onnx").write_bytes(blobs[new])
+        return str(snapshot)
+
+    monkeypatch.setattr(model_management, "model_info", fake_model_info)
+    monkeypatch.setattr(model_management, "list_repo_tree", fake_list_repo_tree)
+    monkeypatch.setattr(model_management, "snapshot_download", fake_snapshot_download)
+
+    result = ModelManagement.download_files_from_huggingface(
+        "qdrant/fake-onnx", cache_dir=str(tmp_path), extra_patterns=["model.onnx"]
+    )
+
+    # the valid download of B is not reported as corrupted, and B's sizes are stored
+    assert result == str(repo_dir / "snapshots" / new)
+    assert listed == [old, new]
+    metadata = json.loads((repo_dir / ModelManagement.METADATA_FILE).read_text())
+    assert metadata == {
+        str(Path(f"snapshots/{new}/model.onnx")): {"size": len(blobs[new]), "blob_id": new}
+    }
+
+
 @pytest.mark.parametrize("retries,delays", [(1, []), (3, [3.0, 9.0])])
 @pytest.mark.parametrize("with_url_fallback", [False, True])
 def test_download_failure_only_sleeps_between_attempts(
