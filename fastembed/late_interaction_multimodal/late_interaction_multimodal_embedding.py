@@ -17,8 +17,8 @@ from fastembed.late_interaction_multimodal.late_interaction_multimodal_embedding
 class LateInteractionMultimodalEmbedding(LateInteractionMultimodalEmbeddingBase):
     EMBEDDINGS_REGISTRY: ClassVar[list[type[LateInteractionMultimodalEmbeddingBase]]] = [
         ColPali,
-        ColModernVBERT,
         FridaV2,
+        ColModernVBERT,
     ]
 
     @classmethod
