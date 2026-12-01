@@ -4,14 +4,14 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Callable
+from typing import Any
 
-import huggingface_hub.file_download as file_download
-from huggingface_hub import HfApi
-from huggingface_hub.hf_api import RepoFile
 import pytest
+from huggingface_hub import HfApi, file_download
+from huggingface_hub.hf_api import RepoFile
 
 from fastembed.common import model_management
 from fastembed.common.model_management import ModelManagement
@@ -80,12 +80,12 @@ def hub_transport(monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
     def metadata(url: str, *args: Any, **kwargs: Any) -> Any:
         """Return a simulated HTTP HEAD result while enforcing the resolved-commit URL."""
         assert f"/resolve/{COMMIT}/" in url
-        fields: dict[str, Any] = dict(
-            commit_hash=COMMIT,
-            etag="b" * 40,
-            location="https://example.invalid/model.onnx",
-            size=len(CONTENTS),
-        )
+        fields: dict[str, Any] = {
+            "commit_hash": COMMIT,
+            "etag": "b" * 40,
+            "location": "https://example.invalid/model.onnx",
+            "size": len(CONTENTS),
+        }
         if "xet_file_data" in file_download.HfFileMetadata.__annotations__:
             fields["xet_file_data"] = None
         return file_download.HfFileMetadata(**fields)
