@@ -141,7 +141,9 @@ class _FridaOnnx(OnnxModel[NumpyArray]):
         super().__init__()
         self.modality = modality
         self.processor = processor
-        self._load_onnx_model(snapshot, f"{modality}.onnx", **session_options)
+        self._load_onnx_model(
+            snapshot, f"{modality}.onnx", additional_files=["weights.data"], **session_options
+        )
 
     def embed_batch(self, batch: Sequence[ImageInput]) -> Iterable[NumpyArray]:
         # Each graph invocation takes one sample. A worker batch groups independent calls.

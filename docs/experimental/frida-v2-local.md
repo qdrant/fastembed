@@ -1,14 +1,21 @@
 # Local FRIDA Embeddings V2 text-to-image retrieval
 
-Use the original FRIDA V2 model to build a local ONNX snapshot, then pass the
-snapshot directory to FastEmbed.
+Download the [validated FP32 ONNX snapshot](https://huggingface.co/ai-babai/FRIDA-Embeddings-V2-2B-visual-onnx/tree/e3c662e783841e48f86544a33ae5d800e50ff5f8)
+or build it with the [visual exporter](https://github.com/ai-babai/frida-visual-onnx).
+Pass the snapshot directory to FastEmbed. The shared weights file is 8.87 GB.
+The validated runtime version is ONNX Runtime 1.32.0.
 
 ```python
 from fastembed import LateInteractionMultimodalEmbedding
+from huggingface_hub import snapshot_download
 
+snapshot = snapshot_download(
+    "ai-babai/FRIDA-Embeddings-V2-2B-visual-onnx",
+    revision="e3c662e783841e48f86544a33ae5d800e50ff5f8",
+)
 model = LateInteractionMultimodalEmbedding(
     "frida-embeddings-v2-2b",
-    specific_model_path="/path/to/frida-onnx-snapshot",
+    specific_model_path=snapshot,
     lazy_load=True,
 )
 query = next(iter(model.embed_text("Как включить двухфакторную аутентификацию?")))
