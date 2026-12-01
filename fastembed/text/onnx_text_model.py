@@ -153,7 +153,8 @@ class OnnxTextModel(OnnxModel[T]):
         if isinstance(documents, list) and len(documents) < batch_size:
             is_small = True
 
-        if parallel is None or is_small:
+        # CoreML shares one GPU, so workers don't run faster but compile and load it again each
+        if parallel is None or is_small or requests_coreml(providers):
             if not hasattr(self, "model") or self.model is None:
                 self.load_onnx_model()
             yield from restore_order(
@@ -175,9 +176,7 @@ class OnnxTextModel(OnnxModel[T]):
             if parallel == 0:
                 parallel = available_core_count()
 
-            # Metal can't compile in a forked process, so CoreML workers are spawned
-            forkserver = "forkserver" in get_all_start_methods() and not requests_coreml(providers)
-            start_method = "forkserver" if forkserver else "spawn"
+            start_method = "forkserver" if "forkserver" in get_all_start_methods() else "spawn"
             params = {
                 "model_name": model_name,
                 "cache_dir": cache_dir,

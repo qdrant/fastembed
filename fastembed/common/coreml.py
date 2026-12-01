@@ -73,7 +73,7 @@ class CoreMLRunner:
         cache = self.cache_dir / f"{COREML_ROWS}x{length}"
         options = {**self.options, "ModelCacheDirectory": str(cache)}
         cache.parent.mkdir(parents=True, exist_ok=True)
-        # parallel workers compile one at a time, the others load the compiled model
+        # processes compile one at a time, the others load the compiled model
         with open(cache.with_suffix(".lock"), "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             if not cache.exists():
@@ -253,11 +253,3 @@ class CoreMLMixin(OnnxModel[NumpyArray], ModelManagement[DenseModelDescription])
         if self._coreml_dir is not None and self._max_batch_tokens is None:
             return None
         return super()._batch_token_budget()
-
-    def _get_worker_init_kwargs(self) -> dict[str, Any]:
-        kwargs = super()._get_worker_init_kwargs()
-        if self._coreml_lengths is not None:
-            kwargs["coreml_lengths"] = self._coreml_lengths
-        if self._max_batch_tokens is not None:
-            kwargs["max_batch_tokens"] = self._max_batch_tokens
-        return kwargs
