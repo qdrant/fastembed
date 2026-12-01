@@ -30,9 +30,9 @@ scores = [(query @ page.T).max(axis=1).sum() for page in embeddings]
 ```
 
 The thumbnail step preserves the aspect ratio and fits ordinary scans or
-photos within the model's limit of 2,048 vision patches. FastEmbed applies
-the model's own resize and patching rules afterward. Pillow and Torchvision
-can round resized pixels differently.
+photos within the FastEmbed adapter's limit of 2,048 vision patches per
+image. This limit bounds memory use. FastEmbed applies the model's resize
+and patching rules afterward. Pillow and Torchvision can round resized pixels differently.
 
 Use `cache_dir` to select the cache and `local_files_only=True` or
 `HF_HUB_OFFLINE=1` to use a cached copy. Pass `specific_model_path` to use an
@@ -59,7 +59,9 @@ Use the original FRIDA checkpoint with Sentence Transformers 6.3.0 and
 Transformers 5.24.1 in a separate reference environment.
 [Original FRIDA model card](https://huggingface.co/ai-forever/FRIDA-Embeddings-V2-2B).
 
-Run from the FastEmbed checkout with the canonical page fixture.
+Run from the FastEmbed checkout with the canonical page fixture. Set
+`FASTEMBED_CACHE_PATH` to a disk-backed directory with room for the weights
+when running the canonical tests manually.
 
 ```python
 from PIL import Image

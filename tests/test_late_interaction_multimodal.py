@@ -1,15 +1,18 @@
 import os
 import platform
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 import pytest
 from PIL import Image
 
 from fastembed import LateInteractionMultimodalEmbedding
+from fastembed.common.utils import define_cache_dir
 from tests.config import TEST_MISC_DIR
-from tests.utils import delete_model_cache
+from tests.utils import delete_model_cache, is_manual_run
 
 FRIDA_MODEL = "frida-embeddings-v2-2b"
 FRIDA_REVISION = "e3c662e783841e48f86544a33ae5d800e50ff5f8"
@@ -238,9 +241,26 @@ def test_frida_pinned_offline_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert model.model.snapshot == cache / "snapshots" / FRIDA_REVISION
 
 
+@pytest.fixture(scope="module")
+def frida_cache_dir() -> Iterator[str | None]:
+    if os.getenv("CI"):
+        # Use runner storage even in the manual workflow, where /tmp can be tmpfs.
+        cache_root = define_cache_dir(
+            os.getenv("FASTEMBED_CACHE_PATH") or os.getenv("RUNNER_TEMP")
+        )
+        # Release the Hub's shared blobs after both cases.
+        with TemporaryDirectory(dir=cache_root, prefix="frida-") as cache_dir:
+            yield cache_dir
+    else:
+        yield None
+
+
 # Abridged [4:7, :7] values from the original FRIDA V2 PyTorch model in FP32.
 # See docs/examples/FRIDA_V2.md for the reference checkpoint and reproduction.
-@pytest.mark.skipif(bool(os.getenv("CI")), reason="FRIDA weights are too large for CI runners")
+@pytest.mark.skipif(
+    bool(os.getenv("CI")) and (platform.system() != "Linux" or not is_manual_run()),
+    reason="FRIDA canonical tests run on Linux in scheduled and manual CI jobs",
+)
 @pytest.mark.parametrize(
     ("modality", "expected_shape", "canonical_values"),
     [
@@ -264,9 +284,14 @@ def test_frida_pinned_offline_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         ),
     ],
 )
-def test_frida_canonical_embedding(modality, expected_shape, canonical_values) -> None:
+def test_frida_canonical_embedding(
+    modality, expected_shape, canonical_values, frida_cache_dir
+) -> None:
     model = LateInteractionMultimodalEmbedding(
-        FRIDA_MODEL, lazy_load=True, providers=["CPUExecutionProvider"]
+        FRIDA_MODEL,
+        cache_dir=frida_cache_dir,
+        lazy_load=True,
+        providers=["CPUExecutionProvider"],
     )
     if modality == "text":
         result = next(
