@@ -457,4 +457,7 @@ def test_colbert_keeps_truncation_direction(tmp_path) -> None:
     text = " ".join(words)
     kept = [vocab[word] for word in words[-7:]]
     assert model.tokenizer.encode(text).ids == kept
-    assert model.query_tokenizer.encode(text).ids[:7] == kept
+    # a query is cut the same way, then padded with the mask token
+    query_ids = model.tokenize([text], is_doc=False)[0].ids
+    assert query_ids[:7] == kept
+    assert query_ids[7:] == [vocab["[MASK]"]] * (model.MIN_QUERY_LENGTH - 7)

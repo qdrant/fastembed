@@ -4,7 +4,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Literal
 
-from tokenizers import AddedToken, Padding, Tokenizer, Truncation
+from tokenizers import AddedToken, CompiledTokenizer, Padding, Tokenizer, Truncation
 
 from fastembed.image.transform.operators import Compose
 
@@ -81,11 +81,14 @@ def _side(value: Any, default: Literal["left", "right"]) -> Literal["left", "rig
     return default
 
 
-def load_tokenizer(model_dir: Path) -> tuple[Tokenizer, dict[str, int]]:
+def load_tokenizer(model_dir: Path) -> Tokenizer:
     """Load a model's tokenizer with fastembed's truncation and padding.
 
-    Returns the editable tokenizer, for callers to adjust further and `compile()` into the
-    tokenizer that encodes, plus the id of every special token.
+    Returns the editable tokenizer. Callers adjust it further if they need to, then `compile()`
+    it once into the tokenizer that encodes, and read the special token ids from that with
+    `special_token_ids`. Compiling is the costly part of loading, about 35 ms for a 30k
+    vocabulary and 430 ms for a 250k one, so it happens here only when the pad id has to be
+    looked up in the vocabulary.
     """
     tokenizer_path = model_dir / "tokenizer.json"
     if not tokenizer_path.exists():
@@ -129,8 +132,6 @@ def load_tokenizer(model_dir: Path) -> tuple[Tokenizer, dict[str, int]]:
             tokenizer.add_special_tokens([token])
         elif isinstance(token, dict):
             tokenizer.add_special_tokens([AddedToken(**token)])
-    # Added tokens get their ids when the tokenizer is compiled.
-    compiled = tokenizer.compile()
 
     # Padding is always normalized to batch-longest. A serialized fixed length shorter than the
     # truncation limit leaves longer encodings untouched, which produces ragged batches, and a
@@ -149,7 +150,10 @@ def load_tokenizer(model_dir: Path) -> tuple[Tokenizer, dict[str, int]]:
     # `pad_token` for every model whose pad token is not the first entry.
     pad_id = padding.pad_id if padding else config.get("pad_token_id")
     if pad_id is None:
-        pad_id = compiled.token_to_id(pad_token)
+        # Only a compiled tokenizer looks up ids, and added tokens get theirs when it compiles.
+        # The padding set next needs another compile, by the caller, so a model that gets here
+        # compiles twice.
+        pad_id = tokenizer.compile().token_to_id(pad_token)
     if pad_id is None:
         raise ValueError(f"Could not resolve an id for the pad token {pad_token!r} in {model_dir}")
 
@@ -164,13 +168,19 @@ def load_tokenizer(model_dir: Path) -> tuple[Tokenizer, dict[str, int]]:
         pad_to_multiple_of=padding.pad_to_multiple_of if padding else None,
     )
 
-    special_token_to_id = {
+    return tokenizer
+
+
+def special_token_ids(tokenizer: CompiledTokenizer) -> dict[str, int]:
+    """The id of every special token, including those `load_tokenizer` added from the map.
+
+    Read from the compiled tokenizer, because added tokens get their ids when it compiles.
+    """
+    return {
         token.content: token_id
-        for token_id, token in compiled.added_tokens.items()
+        for token_id, token in tokenizer.added_tokens.items()
         if token.special
     }
-
-    return tokenizer, special_token_to_id
 
 
 def load_preprocessor(model_dir: Path) -> Compose:

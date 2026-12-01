@@ -12,7 +12,7 @@ from tokenizers.models import WordPiece
 from fastembed.common import OnnxProvider
 from fastembed.common.model_description import ModelSource, SparseModelDescription
 from fastembed.common.onnx_model import OnnxOutputContext
-from fastembed.common.preprocessor_utils import load_tokenizer
+from fastembed.common.preprocessor_utils import load_tokenizer, special_token_ids
 from fastembed.common.types import Device
 from fastembed.common.utils import define_cache_dir
 from fastembed.sparse.sparse_embedding_base import (
@@ -147,12 +147,13 @@ class Bm42(SparseTextEmbeddingBase, OnnxTextModel[SparseEmbedding]):
             self.load_onnx_model()
 
     def _load_tokenizer(self, model_dir: Path) -> None:
-        tokenizer, self.special_token_to_id = load_tokenizer(model_dir=model_dir)
+        tokenizer = load_tokenizer(model_dir=model_dir)
         # The compiled tokenizer does not expose its model, which holds the subword prefix.
         model = tokenizer.model
         assert isinstance(model, WordPiece), "bm42 rebuilds words from WordPiece tokens"
         self.continuing_subword_prefix = model.continuing_subword_prefix or "##"
         self.tokenizer = tokenizer.compile()
+        self.special_token_to_id = special_token_ids(self.tokenizer)
         # `_reconstruct_bpe` needs the special tokens, and it is also used by `query_embed`,
         # which runs no inference, so they are derived here rather than in `load_onnx_model`.
         # The same goes for `invert_vocab`: with `lazy_load` and `parallel`, post-processing

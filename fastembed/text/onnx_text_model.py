@@ -9,7 +9,7 @@ from numpy.typing import NDArray
 from tokenizers import CompiledTokenizer, Encoding
 
 from fastembed.common.onnx_model import EmbeddingWorker, OnnxModel, OnnxOutputContext, T
-from fastembed.common.preprocessor_utils import load_tokenizer
+from fastembed.common.preprocessor_utils import load_tokenizer, special_token_ids
 from fastembed.common.types import Device, NumpyArray, OnnxProvider
 from fastembed.common.utils import (
     available_core_count,
@@ -46,8 +46,8 @@ class OnnxTextModel(OnnxModel[T]):
         self.special_token_to_id: dict[str, int] = {}
 
     def _load_tokenizer(self, model_dir: Path) -> None:
-        tokenizer, self.special_token_to_id = load_tokenizer(model_dir=model_dir)
-        self.tokenizer = tokenizer.compile()
+        self.tokenizer = load_tokenizer(model_dir=model_dir).compile()
+        self.special_token_to_id = special_token_ids(self.tokenizer)
 
     def _ensure_tokenizer(self) -> None:
         """Load the tokenizer if it has not been loaded yet, leaving the onnx model alone.

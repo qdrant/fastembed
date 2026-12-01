@@ -10,7 +10,11 @@ from tokenizers import CompiledTokenizer, Encoding, Padding
 
 from fastembed.common import ImageInput, OnnxProvider
 from fastembed.common.onnx_model import EmbeddingWorker, OnnxModel, OnnxOutputContext, T
-from fastembed.common.preprocessor_utils import load_preprocessor, load_tokenizer
+from fastembed.common.preprocessor_utils import (
+    load_preprocessor,
+    load_tokenizer,
+    special_token_ids,
+)
 from fastembed.common.types import Device, NumpyArray
 from fastembed.common.utils import available_core_count, iter_batch
 from fastembed.image.transform.operators import Compose
@@ -84,9 +88,10 @@ class OnnxMultimodalModel(OnnxModel[T]):
         self.processor = load_preprocessor(model_dir=model_dir)
 
     def _load_tokenizer(self, model_dir: Path) -> None:
-        tokenizer, self.special_token_to_id = load_tokenizer(model_dir=model_dir)
+        tokenizer = load_tokenizer(model_dir=model_dir)
         self.tokenizer_padding = tokenizer.padding
         self.tokenizer = tokenizer.compile()
+        self.special_token_to_id = special_token_ids(self.tokenizer)
 
     def _ensure_tokenizer(self) -> None:
         """Load the tokenizer if it has not been loaded yet, leaving the onnx model alone.

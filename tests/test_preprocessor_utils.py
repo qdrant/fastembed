@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 from tokenizers import Padding, Tokenizer, Truncation
 
-from fastembed.common.preprocessor_utils import load_tokenizer
+from fastembed.common.preprocessor_utils import load_tokenizer, special_token_ids
 from fastembed.text.text_embedding import TextEmbedding
 from tests.utils import delete_model_cache
 
@@ -98,7 +98,7 @@ def test_fixed_padding_is_relaxed_to_batch_longest(make_model_dir) -> None:
         padding={"length": 128, "pad_id": 0, "pad_token": "[PAD]", "direction": "right"},
     )
 
-    tokenizer, _ = load_tokenizer(model_dir)
+    tokenizer = load_tokenizer(model_dir)
 
     assert tokenizer.padding.length is None
     assert tokenizer.truncation.max_length == 512
@@ -117,7 +117,7 @@ def test_batch_longest_padding_does_not_pad_to_the_truncation_limit(make_model_d
         padding={"length": 128, "pad_id": 0, "pad_token": "[PAD]", "direction": "right"},
     )
 
-    tokenizer, _ = load_tokenizer(model_dir)
+    tokenizer = load_tokenizer(model_dir)
     encoded = tokenizer.compile().encode_batch(["hello world", "hello"])
 
     assert len(encoded[0].ids) == len(encoded[1].ids) < 128
@@ -129,7 +129,7 @@ def test_serialized_left_padding_is_preserved(make_model_dir) -> None:
         padding={"length": None, "pad_id": 0, "pad_token": "[PAD]", "direction": "left"},
     )
 
-    tokenizer, _ = load_tokenizer(model_dir)
+    tokenizer = load_tokenizer(model_dir)
 
     assert tokenizer.padding.direction == "left"
     assert tokenizer.padding.length is None
@@ -145,7 +145,7 @@ def test_serialized_pad_to_multiple_of_is_preserved(make_model_dir) -> None:
         padding={"length": 128, "pad_id": 0, "pad_token": "[PAD]", "pad_to_multiple_of": 8},
     )
 
-    tokenizer, _ = load_tokenizer(model_dir)
+    tokenizer = load_tokenizer(model_dir)
 
     assert tokenizer.padding.length is None
     assert tokenizer.padding.pad_to_multiple_of == 8
@@ -161,7 +161,7 @@ def test_serialized_pad_id_takes_precedence_over_config(make_model_dir) -> None:
         padding={"length": None, "pad_id": mask_pad_id, "pad_token": "[MASK]"},
     )
 
-    tokenizer, _ = load_tokenizer(model_dir)
+    tokenizer = load_tokenizer(model_dir)
 
     assert tokenizer.padding.pad_id == mask_pad_id
     assert tokenizer.padding.pad_token == "[MASK]"
@@ -170,7 +170,7 @@ def test_serialized_pad_id_takes_precedence_over_config(make_model_dir) -> None:
 def test_pad_token_falls_back_to_tokenizer_config(make_model_dir) -> None:
     model_dir = make_model_dir(config={"pad_token_id": 3}, padding=None)
 
-    tokenizer, _ = load_tokenizer(model_dir)
+    tokenizer = load_tokenizer(model_dir)
 
     assert tokenizer.padding.pad_token == "[PAD]"
     assert tokenizer.padding.pad_id == 3
@@ -200,7 +200,7 @@ def test_max_context_resolution(make_model_dir, model_max_length, max_length, ex
         tokenizer_config={"model_max_length": model_max_length, "max_length": max_length},
     )
 
-    tokenizer, _ = load_tokenizer(model_dir)
+    tokenizer = load_tokenizer(model_dir)
 
     assert tokenizer.truncation.max_length == expected
 
@@ -225,7 +225,7 @@ def test_truncation_direction_resolution(
     )
     serialized.save(str(tokenizer_path))
 
-    tokenizer, _ = load_tokenizer(model_dir)
+    tokenizer = load_tokenizer(model_dir)
 
     assert tokenizer.truncation.direction == expected
 
@@ -249,7 +249,7 @@ def test_padding_direction_resolution(
         else {"pad_id": 0, "pad_token": "[PAD]", "direction": serialized_direction},
     )
 
-    tokenizer, _ = load_tokenizer(model_dir)
+    tokenizer = load_tokenizer(model_dir)
 
     assert tokenizer.padding.direction == expected
 
@@ -295,14 +295,14 @@ def token_id(make_model_dir):
 )
 def test_optional_files_do_not_change_what_is_loaded(make_model_dir, dropped) -> None:
     """Both files are redundant: everything they carry is already in the tokenizer."""
-    baseline, baseline_specials = load_tokenizer(make_model_dir())
+    baseline = load_tokenizer(make_model_dir())
 
-    tokenizer, specials = load_tokenizer(make_model_dir(drop_files=dropped))
+    tokenizer = load_tokenizer(make_model_dir(drop_files=dropped))
 
-    assert specials == baseline_specials
     assert tokenizer.padding == baseline.padding
-    encode = tokenizer.compile().encode
-    assert encode("hello world").ids == baseline.compile().encode("hello world").ids
+    compiled, compiled_baseline = tokenizer.compile(), baseline.compile()
+    assert special_token_ids(compiled) == special_token_ids(compiled_baseline)
+    assert compiled.encode("hello world").ids == compiled_baseline.encode("hello world").ids
 
 
 @pytest.mark.parametrize("missing", ("tokenizer.json", "tokenizer_config.json"))
@@ -327,7 +327,7 @@ def test_pad_id_falls_back_to_the_vocabulary(make_model_dir, token_id, model_fil
     assert expected != 0, "a pad token whose id is 0 would pass even without a lookup"
     model_dir = make_model_dir(tokenizer_config={"pad_token": "[SEP]"}, **model_files)
 
-    tokenizer, _ = load_tokenizer(model_dir)
+    tokenizer = load_tokenizer(model_dir)
 
     assert tokenizer.padding.pad_id == expected
 
@@ -351,10 +351,10 @@ def test_pad_token_named_only_in_the_map_resolves(make_model_dir) -> None:
     )
     _patch_json(model_dir / "special_tokens_map.json", {"pad_token": "<|mypad|>"})
 
-    tokenizer, specials = load_tokenizer(model_dir)
+    tokenizer = load_tokenizer(model_dir)
 
     assert tokenizer.padding.pad_token == "<|mypad|>"
-    assert tokenizer.padding.pad_id == specials["<|mypad|>"]
+    assert tokenizer.padding.pad_id == special_token_ids(tokenizer.compile())["<|mypad|>"]
 
 
 @pytest.mark.parametrize(
@@ -373,6 +373,6 @@ def test_list_valued_map_entries_are_registered(make_model_dir, additional) -> N
     model_dir = make_model_dir()
     _patch_json(model_dir / "special_tokens_map.json", {"additional_special_tokens": additional})
 
-    _, specials = load_tokenizer(model_dir)
+    specials = special_token_ids(load_tokenizer(model_dir).compile())
 
     assert "<|list_str|>" in specials

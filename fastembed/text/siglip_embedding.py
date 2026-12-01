@@ -4,7 +4,7 @@ from typing import Any
 from tokenizers import Padding
 
 from fastembed.common.model_description import DenseModelDescription, ModelSource
-from fastembed.common.preprocessor_utils import load_tokenizer
+from fastembed.common.preprocessor_utils import load_tokenizer, special_token_ids
 from fastembed.text.onnx_embedding import OnnxTextEmbedding, OnnxTextEmbeddingWorker
 
 supported_siglip_models: list[DenseModelDescription] = [
@@ -47,7 +47,7 @@ class SiglipOnnxTextEmbedding(OnnxTextEmbedding):
 
     def _load_tokenizer(self, model_dir: Path) -> None:
         # Pads every text to the truncation length: siglip pools the last position.
-        tokenizer, self.special_token_to_id = load_tokenizer(model_dir=model_dir)
+        tokenizer = load_tokenizer(model_dir=model_dir)
         truncation = tokenizer.truncation
         padding = tokenizer.padding
         if truncation and padding and padding.length is None:
@@ -59,6 +59,7 @@ class SiglipOnnxTextEmbedding(OnnxTextEmbedding):
                 length=truncation.max_length,
             )
         self.tokenizer = tokenizer.compile()
+        self.special_token_to_id = special_token_ids(self.tokenizer)
 
 
 class SiglipTextEmbeddingWorker(OnnxTextEmbeddingWorker):
