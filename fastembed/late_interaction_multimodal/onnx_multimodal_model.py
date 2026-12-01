@@ -6,7 +6,7 @@ from typing import Any
 
 import numpy as np
 from PIL import Image
-from tokenizers import Encoding, Tokenizer
+from tokenizers import CompiledTokenizer, Encoding, Padding
 
 from fastembed.common import ImageInput, OnnxProvider
 from fastembed.common.onnx_model import EmbeddingWorker, OnnxModel, OnnxOutputContext, T
@@ -22,7 +22,9 @@ class OnnxMultimodalModel(OnnxModel[T]):
 
     def __init__(self) -> None:
         super().__init__()
-        self.tokenizer: Tokenizer | None = None
+        self.tokenizer: CompiledTokenizer | None = None
+        # A compiled tokenizer does not report its padding, which image prompts are padded with.
+        self.tokenizer_padding: Padding | None = None
         self.processor: Compose | None = None
         self.special_token_to_id: dict[str, int] = {}
 
@@ -82,7 +84,9 @@ class OnnxMultimodalModel(OnnxModel[T]):
         self.processor = load_preprocessor(model_dir=model_dir)
 
     def _load_tokenizer(self, model_dir: Path) -> None:
-        self.tokenizer, self.special_token_to_id = load_tokenizer(model_dir=model_dir)
+        tokenizer, self.special_token_to_id = load_tokenizer(model_dir=model_dir)
+        self.tokenizer_padding = tokenizer.padding
+        self.tokenizer = tokenizer.compile()
 
     def _ensure_tokenizer(self) -> None:
         """Load the tokenizer if it has not been loaded yet, leaving the onnx model alone.

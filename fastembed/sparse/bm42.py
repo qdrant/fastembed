@@ -7,10 +7,12 @@ from typing import Any
 import mmh3
 import numpy as np
 from py_rust_stemmers import SnowballStemmer
+from tokenizers.models import WordPiece
 
 from fastembed.common import OnnxProvider
 from fastembed.common.model_description import ModelSource, SparseModelDescription
 from fastembed.common.onnx_model import OnnxOutputContext
+from fastembed.common.preprocessor_utils import load_tokenizer
 from fastembed.common.types import Device
 from fastembed.common.utils import define_cache_dir
 from fastembed.sparse.sparse_embedding_base import (
@@ -132,6 +134,7 @@ class Bm42(SparseTextEmbeddingBase, OnnxTextModel[SparseEmbedding]):
         )
 
         self.invert_vocab: dict[int, str] = {}
+        self.continuing_subword_prefix = "##"
 
         self.special_tokens: set[str] = set()
         self.special_tokens_ids: set[int] = set()
@@ -144,7 +147,12 @@ class Bm42(SparseTextEmbeddingBase, OnnxTextModel[SparseEmbedding]):
             self.load_onnx_model()
 
     def _load_tokenizer(self, model_dir: Path) -> None:
-        super()._load_tokenizer(model_dir=model_dir)
+        tokenizer, self.special_token_to_id = load_tokenizer(model_dir=model_dir)
+        # The compiled tokenizer does not expose its model, which holds the subword prefix.
+        model = tokenizer.model
+        assert isinstance(model, WordPiece), "bm42 rebuilds words from WordPiece tokens"
+        self.continuing_subword_prefix = model.continuing_subword_prefix or "##"
+        self.tokenizer = tokenizer.compile()
         # `_reconstruct_bpe` needs the special tokens, and it is also used by `query_embed`,
         # which runs no inference, so they are derived here rather than in `load_onnx_model`.
         # The same goes for `invert_vocab`: with `lazy_load` and `parallel`, post-processing
@@ -199,7 +207,7 @@ class Bm42(SparseTextEmbeddingBase, OnnxTextModel[SparseEmbedding]):
         acc: str = ""
         acc_idx: list[int] = []
 
-        continuing_subword_prefix = self.tokenizer.model.continuing_subword_prefix  # type: ignore[union-attr]
+        continuing_subword_prefix = self.continuing_subword_prefix
         continuing_subword_prefix_len = len(continuing_subword_prefix)
 
         for idx, token in bpe_tokens:
@@ -353,7 +361,8 @@ class Bm42(SparseTextEmbeddingBase, OnnxTextModel[SparseEmbedding]):
 
         for text in query:
             encoded = self.tokenizer.encode(text)  # type: ignore[union-attr]
-            document_tokens_with_ids = enumerate(encoded.tokens)
+            tokens = self.tokenizer.decode_tokens(encoded.ids)  # type: ignore[union-attr]
+            document_tokens_with_ids = enumerate(tokens)
             reconstructed = self._reconstruct_bpe(document_tokens_with_ids)
             filtered = self._filter_pair_tokens(reconstructed)
             stemmed = self._stem_pair_tokens(filtered)

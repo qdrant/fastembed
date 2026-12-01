@@ -4,7 +4,7 @@ from collections.abc import Iterable
 import numpy as np
 from numpy.typing import NDArray
 from py_rust_stemmers import SnowballStemmer
-from tokenizers import Tokenizer
+from tokenizers import CompiledTokenizer
 
 from fastembed.common.types import NumpyArray
 
@@ -18,7 +18,7 @@ class VocabTokenizerBase:
 
 
 class VocabTokenizer(VocabTokenizerBase):
-    def __init__(self, tokenizer: Tokenizer):
+    def __init__(self, tokenizer: CompiledTokenizer):
         self.tokenizer = tokenizer
 
     def tokenize(self, sentence: str) -> NumpyArray:

@@ -342,8 +342,9 @@ class ColModernVBERT(LateInteractionMultimodalEmbeddingBase, OnnxMultimodalModel
         max_len = max(len(ids) for ids in batch_input_ids)
 
         # Get padding config from tokenizer
-        padding_direction = self.tokenizer.padding["direction"]  # type: ignore[index,union-attr]
-        pad_token_id = self.tokenizer.padding["pad_id"]  # type: ignore[index,union-attr]
+        assert self.tokenizer_padding is not None
+        padding_direction = self.tokenizer_padding.direction
+        pad_token_id = self.tokenizer_padding.pad_id
 
         # Initialize with pad token
         padded_input_ids = np.full((batch_size, max_len), pad_token_id, dtype=np.int64)

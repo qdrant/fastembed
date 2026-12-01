@@ -16,7 +16,7 @@ import onnxruntime as ort
 from loguru import logger
 from numpy.typing import NDArray
 from onnxruntime.capi.onnxruntime_pybind11_state import InvalidArgument
-from tokenizers import Tokenizer
+from tokenizers import CompiledTokenizer
 
 from fastembed.common.onnx_external_data import ONNX_SNAPSHOTS_DIR, link_external_data
 from fastembed.common.types import Device, NumpyArray, OnnxProvider
@@ -193,7 +193,7 @@ class OnnxModel(Generic[T]):
 
     def __init__(self) -> None:
         self.model: ort.InferenceSession | None = None
-        self.tokenizer: Tokenizer | None = None
+        self.tokenizer: CompiledTokenizer | None = None
 
     def _preprocess_onnx_input(
         self, onnx_input: dict[str, NumpyArray], **kwargs: Any

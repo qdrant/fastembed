@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from tokenizers import Encoding, Tokenizer
+from tokenizers import CompiledTokenizer, Encoding, Padding, Truncation
 
 from fastembed.common import OnnxProvider
 from fastembed.common.model_description import DenseModelDescription, ModelSource
@@ -208,7 +208,7 @@ class Colbert(LateInteractionTextEmbeddingBase, OnnxTextModel[NumpyArray]):
         self.pad_token_id: int | None = None
         self.skip_list: set[int] = set()
 
-        self.query_tokenizer: Tokenizer | None = None
+        self.query_tokenizer: CompiledTokenizer | None = None
 
         if not self.lazy_load:
             self.load_onnx_model()
@@ -228,38 +228,40 @@ class Colbert(LateInteractionTextEmbeddingBase, OnnxTextModel[NumpyArray]):
     def _load_tokenizer(self, model_dir: Path) -> None:
         """Load the document and the query tokenizers, and apply colbert's own configuration.
 
-        Both tokenizers are always (re)loaded from disk here, so the truncation length is
-        derived from the on-disk value and never decremented twice. Both preserve the
+        Both are compiled from one tokenizer, always (re)loaded from disk here, so the truncation
+        length is derived from the on-disk value and never decremented twice. Both preserve the
         truncation direction resolved by `load_tokenizer`.
         """
         tokenizer, special_token_to_id = load_tokenizer(model_dir=model_dir)
-        query_tokenizer, _ = load_tokenizer(model_dir=model_dir)
 
-        # load_tokenizer always enables both
+        # load_tokenizer always sets both
         assert tokenizer.padding is not None and tokenizer.truncation is not None
         mask_token_id = special_token_to_id[self.MASK_TOKEN]
-        pad_token_id = tokenizer.padding["pad_id"]
+        pad_token_id = tokenizer.padding.pad_id
+        # ensure not to overflow after adding document-marker
+        truncation = tokenizer.truncation
+        tokenizer.truncation = Truncation(
+            truncation.max_length - self.RESERVED_MARKER_TOKENS,
+            strategy=truncation.strategy,
+            direction=truncation.direction,
+        )
+        document_tokenizer = tokenizer.compile()
         skip_list = {
-            tokenizer.encode(symbol, add_special_tokens=False).ids[0]
+            document_tokenizer.encode(symbol, add_special_tokens=False).ids[0]
             for symbol in string.punctuation
         }
-        # ensure not to overflow after adding document-marker
-        max_length = tokenizer.truncation["max_length"] - self.RESERVED_MARKER_TOKENS
-        truncation_direction = tokenizer.truncation["direction"]
-        tokenizer.enable_truncation(max_length=max_length, direction=truncation_direction)
-        query_tokenizer.enable_truncation(max_length=max_length, direction=truncation_direction)
-        query_tokenizer.enable_padding(
+        tokenizer.padding = Padding(
             pad_token=self.MASK_TOKEN,
             pad_id=mask_token_id,
             length=self.MIN_QUERY_LENGTH,
         )
 
-        self.query_tokenizer = query_tokenizer
+        self.query_tokenizer = tokenizer.compile()
         self.special_token_to_id = special_token_to_id
         self.mask_token_id = mask_token_id
         self.pad_token_id = pad_token_id
         self.skip_list = skip_list
-        self.tokenizer = tokenizer
+        self.tokenizer = document_tokenizer
 
     def embed(
         self,
