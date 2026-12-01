@@ -10,10 +10,11 @@ import numpy as np
 from PIL import Image, ImageOps
 
 from fastembed.common import ImageInput, OnnxProvider
+from fastembed.common.model_description import DenseModelDescription, ModelSource
 from fastembed.common.onnx_model import OnnxModel
 from fastembed.common.preprocessor_utils import load_tokenizer
 from fastembed.common.types import Device, NumpyArray
-from fastembed.common.utils import available_core_count, iter_batch
+from fastembed.common.utils import available_core_count, define_cache_dir, iter_batch
 from fastembed.late_interaction_multimodal.late_interaction_multimodal_embedding_base import (
     LateInteractionMultimodalEmbeddingBase,
 )
@@ -25,6 +26,25 @@ _DIM = 128
 _MAX_IMAGE_PATCHES = 2048
 _IMAGE_PAD = "<|image_pad|>"
 _CHAT_SUFFIX = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+
+_HF_REVISION = "e3c662e783841e48f86544a33ae5d800e50ff5f8"
+_FRIDA_V2_MODEL = DenseModelDescription(
+    model="frida-embeddings-v2-2b",
+    dim=_DIM,
+    description="FRIDA Embeddings V2, multilingual text-to-image late interaction, FP32.",
+    license="mit",
+    size_in_GB=8.87,
+    sources=ModelSource(hf="ai-babai/FRIDA-Embeddings-V2-2B-visual-onnx"),
+    model_file="text.onnx",
+    additional_files=[
+        "image.onnx",
+        "weights.data",
+        "processor_config.json",
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "chat_template.jinja",
+    ],
+)
 
 
 class _FridaProcessor:
@@ -86,7 +106,7 @@ class _FridaProcessor:
         num_patches = (height // patch) * (width // patch)
         if num_patches > _MAX_IMAGE_PATCHES:
             raise ValueError(
-                f"FRIDA image would use {num_patches} vision patches, above the local PoC limit "
+                f"FRIDA image would use {num_patches} vision patches, above the limit "
                 f"of {_MAX_IMAGE_PATCHES}. Resize the input image before embedding."
             )
         oriented = ImageOps.exif_transpose(image)
@@ -186,9 +206,6 @@ class _FridaWorker(Worker):
 
 
 class FridaV2(LateInteractionMultimodalEmbeddingBase):
-    MODEL_NAME = "frida-embeddings-v2-2b"
-    DIM = _DIM
-
     def __init__(
         self,
         model_name: str,
@@ -203,11 +220,14 @@ class FridaV2(LateInteractionMultimodalEmbeddingBase):
         **kwargs: Any,
     ):
         super().__init__(model_name, cache_dir, threads, **kwargs)
-        if specific_model_path is None:
-            raise ValueError(
-                "FRIDA requires specific_model_path pointing to a local ONNX snapshot"
-            )
-        self.snapshot = Path(specific_model_path).resolve()
+        self.cache_dir = str(define_cache_dir(cache_dir))
+        self.snapshot = self.download_model(
+            _FRIDA_V2_MODEL,
+            self.cache_dir,
+            specific_model_path=specific_model_path,
+            local_files_only=self._local_files_only,
+            revision=_HF_REVISION,
+        ).resolve()
         for filename in ("text.onnx", "image.onnx"):
             if not (self.snapshot / filename).is_file():
                 raise FileNotFoundError(f"FRIDA snapshot is missing {self.snapshot / filename}")
@@ -221,6 +241,10 @@ class FridaV2(LateInteractionMultimodalEmbeddingBase):
         }
         if not lazy_load:
             _ = self._text_model, self._image_model
+
+    @classmethod
+    def _list_supported_models(cls) -> list[DenseModelDescription]:
+        return [_FRIDA_V2_MODEL]
 
     @cached_property
     def _processor(self) -> _FridaProcessor:
