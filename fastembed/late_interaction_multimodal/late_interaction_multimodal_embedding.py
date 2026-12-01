@@ -8,12 +8,19 @@ from fastembed.common.model_description import DenseModelDescription
 from fastembed.common.types import Device, NumpyArray
 from fastembed.late_interaction_multimodal.colmodernvbert import ColModernVBERT
 from fastembed.late_interaction_multimodal.colpali import ColPali
+from fastembed.late_interaction_multimodal.frida_v2 import FridaV2
 from fastembed.late_interaction_multimodal.late_interaction_multimodal_embedding_base import (
     LateInteractionMultimodalEmbeddingBase,
 )
 
 
 class LateInteractionMultimodalEmbedding(LateInteractionMultimodalEmbeddingBase):
+    """Embed text and images as token vectors for late-interaction retrieval.
+
+    For local FRIDA V2 inference, use model_name="frida-embeddings-v2-2b"
+    and pass specific_model_path with both ONNX graphs and the original processor files.
+    """
+
     EMBEDDINGS_REGISTRY: ClassVar[list[type[LateInteractionMultimodalEmbeddingBase]]] = [
         ColPali,
         ColModernVBERT,
@@ -68,32 +75,41 @@ class LateInteractionMultimodalEmbedding(LateInteractionMultimodalEmbeddingBase)
         **kwargs: Any,
     ):
         super().__init__(model_name, cache_dir, threads, **kwargs)
+        model_key = model_name.lower()
         # keep for a couple of releases after the 2026-10 re-export of the model
-        if model_name.lower() == "qdrant/colmodernvbert":
+        if model_key == "qdrant/colmodernvbert":
             warnings.warn(
                 "The model 'Qdrant/colmodernvbert' has been updated: re-embed images that were "
                 "embedded in batches with images of other aspect ratios.",
                 UserWarning,
                 stacklevel=2,
             )
-        for EMBEDDING_MODEL_TYPE in self.EMBEDDINGS_REGISTRY:
-            supported_models = EMBEDDING_MODEL_TYPE._list_supported_models()
-            if any(model_name.lower() == model.model.lower() for model in supported_models):
-                self.model = EMBEDDING_MODEL_TYPE(
-                    model_name,
-                    cache_dir,
-                    threads=threads,
-                    providers=providers,
-                    cuda=cuda,
-                    device_ids=device_ids,
-                    lazy_load=lazy_load,
-                    **kwargs,
+        model_type: type[LateInteractionMultimodalEmbeddingBase]
+        if model_key == FridaV2.MODEL_NAME:
+            model_type = FridaV2
+        else:
+            for embedding_type in self.EMBEDDINGS_REGISTRY:
+                if any(
+                    model_key == model.model.lower()
+                    for model in embedding_type._list_supported_models()
+                ):
+                    model_type = embedding_type
+                    break
+            else:
+                raise ValueError(
+                    f"Model {model_name} is not supported in LateInteractionMultimodalEmbedding."
+                    "Please check the supported models using `LateInteractionMultimodalEmbedding.list_supported_models()`"
                 )
-                return
 
-        raise ValueError(
-            f"Model {model_name} is not supported in LateInteractionMultimodalEmbedding."
-            "Please check the supported models using `LateInteractionMultimodalEmbedding.list_supported_models()`"
+        self.model = model_type(
+            model_name,
+            cache_dir,
+            threads=threads,
+            providers=providers,
+            cuda=cuda,
+            device_ids=device_ids,
+            lazy_load=lazy_load,
+            **kwargs,
         )
 
     @property
@@ -116,6 +132,8 @@ class LateInteractionMultimodalEmbedding(LateInteractionMultimodalEmbeddingBase)
         Raises:
             ValueError: If the model name is not found in the supported models.
         """
+        if model_name.lower() == FridaV2.MODEL_NAME:
+            return FridaV2.DIM
         descriptions = cls._list_supported_models()
         embedding_size: int | None = None
         for description in descriptions:
