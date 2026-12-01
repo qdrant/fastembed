@@ -216,9 +216,16 @@ class _FridaWorker(Worker):
 
     def process(
         self, items: Iterable[tuple[int, Sequence[ImageInput]]]
-    ) -> Iterable[tuple[int, list[NumpyArray]]]:
+    ) -> Iterable[tuple[int, tuple[list[NumpyArray], str | None]]]:
         for index, batch in items:
-            yield index, list(self.model.embed_batch(batch))
+            vectors: list[NumpyArray] = []
+            error_message = None
+            try:
+                vectors.extend(self.model.embed_batch(batch))
+            except ValueError as exc:
+                # Preserve valid results before the first invalid input in this batch.
+                error_message = str(exc)
+            yield index, (vectors, error_message)
 
 
 class FridaV2(LateInteractionMultimodalEmbeddingBase):
@@ -310,14 +317,16 @@ class FridaV2(LateInteractionMultimodalEmbeddingBase):
             device_ids=self.device_ids,
             start_method="forkserver" if "forkserver" in get_all_start_methods() else "spawn",
         )
-        for result in pool.ordered_map(
+        for vectors, error_message in pool.ordered_map(
             batches,
             snapshot=self.snapshot,
             modality=modality,
             device_id=self.device_id,
             **self.session_options,
         ):
-            yield from result
+            yield from vectors
+            if error_message is not None:
+                raise ValueError(error_message)
 
     def embed_text(
         self,
