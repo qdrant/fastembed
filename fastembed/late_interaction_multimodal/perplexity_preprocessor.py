@@ -30,9 +30,9 @@ class PerplexityImageProcessor:
         resized_height = round(height / factor) * factor
         area = resized_width * resized_height
         if area > self.max_pixels:
-            scale = math.sqrt(self.max_pixels / (width * height))
-            resized_width = max(factor, math.floor(width * scale / factor) * factor)
-            resized_height = max(factor, math.floor(height * scale / factor) * factor)
+            scale = math.sqrt((width * height) / self.max_pixels)
+            resized_width = max(factor, math.floor(width / scale / factor) * factor)
+            resized_height = max(factor, math.floor(height / scale / factor) * factor)
         elif area < self.min_pixels:
             scale = math.sqrt(self.min_pixels / (width * height))
             resized_width = math.ceil(width * scale / factor) * factor

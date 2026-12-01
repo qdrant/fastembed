@@ -7,6 +7,7 @@ import pytest
 from PIL import Image
 
 from fastembed import LateInteractionMultimodalEmbedding
+from fastembed.late_interaction_multimodal.perplexity_preprocessor import PerplexityImageProcessor
 from tests.config import TEST_MISC_DIR
 from tests.utils import delete_model_cache
 
@@ -209,6 +210,35 @@ def test_perplexity_canonical_vectors(model_cache, model_name, expected_query, e
     np.testing.assert_allclose(query[:, :6], expected_query, atol=2e-3)
     np.testing.assert_allclose(large[:3, :6], expected_image, atol=2e-3)
     np.testing.assert_allclose(small, small_alone, atol=1e-3)
+
+
+@pytest.mark.parametrize(
+    ("image_size", "expected_grid"),
+    # Transformers 5.19.0 Qwen2-VL smart_resize with the published Perplexity configs.
+    [
+        ((2560, 1210), (1, 56, 120)),
+        ((3584, 1694), (1, 56, 122)),
+        ((1210, 2560), (1, 120, 56)),
+        ((1694, 3584), (1, 122, 56)),
+    ],
+)
+def test_perplexity_image_grid_at_resize_boundary(image_size, expected_grid):
+    processor = PerplexityImageProcessor(
+        {
+            "patch_size": 16,
+            "merge_size": 2,
+            "temporal_patch_size": 2,
+            "min_pixels": 3136,
+            "max_pixels": 1800964,
+            "resample": Image.Resampling.BICUBIC,
+            "rescale_factor": 1 / 255,
+            "image_mean": [0.5, 0.5, 0.5],
+            "image_std": [0.5, 0.5, 0.5],
+        }
+    )
+    pixels, grid = processor(Image.new("RGB", image_size))
+    np.testing.assert_array_equal(grid, [expected_grid])
+    assert pixels.shape == (np.prod(expected_grid), 1536)
 
 
 def test_get_embedding_size():
