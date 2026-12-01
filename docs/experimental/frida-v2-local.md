@@ -49,6 +49,14 @@ image of 1,024 × 512 pixels fits exactly. Resize larger inputs explicitly.
 FastEmbed uses Pillow for bicubic resizing. The original Transformers
 Torchvision backend can round resized pixels differently.
 
+## CUDA
+
+The FP32 parity check on Linux and NVIDIA A40 used ONNX Runtime GPU 1.32.0
+with the CUDA 13 libraries. To reproduce it, pass
+`providers=[("CUDAExecutionProvider", {"use_tf32": "0"})]` to the constructor.
+The default TF32 setting did not meet the token-level parity threshold.
+The comparison ran the original PyTorch model with TF32 disabled as well.
+
 ## Generating canonical values
 
 Use the original FRIDA checkpoint at revision
