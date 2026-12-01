@@ -295,7 +295,11 @@ class FridaV2(LateInteractionMultimodalEmbeddingBase):
             start_method="forkserver" if "forkserver" in get_all_start_methods() else "spawn",
         )
         for result in pool.ordered_map(
-            batches, snapshot=self.snapshot, modality=modality, **self.session_options
+            batches,
+            snapshot=self.snapshot,
+            modality=modality,
+            device_id=self.device_id,
+            **self.session_options,
         ):
             yield from result
 
