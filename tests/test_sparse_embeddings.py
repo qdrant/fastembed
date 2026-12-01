@@ -296,6 +296,24 @@ def test_stem_cache_skips_overlong_tokens() -> None:
     assert model._cached_stem.cache_info().currsize == 1
 
 
+@pytest.mark.parametrize("method", ["embed", "query_embed"])
+def test_stopword_changes_apply_to_previously_seen_tokens(tmp_path, method: str) -> None:
+    model = Bm25(
+        "Qdrant/bm25",
+        cache_dir=str(tmp_path),
+        specific_model_path=str(tmp_path),
+        stopwords={"world"},
+    )
+    embed = getattr(model, method)
+
+    assert next(iter(embed("hello world"))).indices.tolist() == [model.compute_token_id("hello")]
+
+    model.stopwords.add("hello")
+    model.stopwords.remove("world")
+
+    assert next(iter(embed("hello world"))).indices.tolist() == [model.compute_token_id("world")]
+
+
 @pytest.mark.parametrize("disable_stemmer", [True, False])
 def test_disable_stemmer_behavior(disable_stemmer: bool) -> None:
     # Setup
