@@ -150,19 +150,35 @@ def _smart_resize(height: int, width: int, factor: int, size: dict[str, int]) ->
     return resized_h, resized_w
 
 
+def _with_cuda_device(provider: OnnxProvider, device_id: int) -> OnnxProvider:
+    name, options = (provider, {}) if isinstance(provider, str) else provider
+    if name == "CUDAExecutionProvider":
+        return name, {**options, "device_id": device_id}
+    return provider
+
+
 class _FridaOnnx(OnnxModel[NumpyArray]):
     def __init__(
         self,
         snapshot: Path,
         modality: _Modality,
         processor: _FridaProcessor,
+        providers: Sequence[OnnxProvider] | None = None,
+        device_id: int | None = None,
         **session_options: Any,
     ):
         super().__init__()
         self.modality = modality
         self.processor = processor
+        if providers is not None and device_id is not None:
+            providers = [_with_cuda_device(provider, device_id) for provider in providers]
         self._load_onnx_model(
-            snapshot, f"{modality}.onnx", additional_files=["weights.data"], **session_options
+            snapshot,
+            f"{modality}.onnx",
+            additional_files=["weights.data"],
+            providers=providers,
+            device_id=device_id,
+            **session_options,
         )
 
     def embed_batch(self, batch: Sequence[ImageInput]) -> Iterable[NumpyArray]:

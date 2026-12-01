@@ -53,6 +53,10 @@ with the CUDA 13 libraries. To reproduce it, pass
 The default TF32 setting did not meet the token-level parity threshold.
 The comparison ran the original PyTorch model with TF32 disabled as well.
 
+With `device_ids=[0, 1]` and `parallel=2`, each worker uses its assigned GPU
+and keeps the other CUDA provider options, including `use_tf32`. If you set
+a device ID only in the provider options, all workers use that device.
+
 ## Reproducing the canonical test values
 
 Use the original FRIDA checkpoint with Sentence Transformers 6.3.0 and
