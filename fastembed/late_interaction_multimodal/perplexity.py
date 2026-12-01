@@ -2,6 +2,7 @@ import json
 from collections.abc import Iterable, Sequence
 from copy import copy
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 import numpy as np
@@ -26,6 +27,8 @@ from fastembed.late_interaction_multimodal.perplexity_preprocessor import Perple
 
 _EMBED_TOKENS = "onnx/embed_tokens.onnx"
 _VISION_ENCODER = "onnx/vision_encoder.onnx"
+# Keep synchronization outside model state so lazy instances remain pickleable.
+_TOKENIZER_INIT_LOCK = Lock()
 _PERPLEXITY_FILES = [
     _EMBED_TOKENS,
     _VISION_ENCODER,
@@ -112,14 +115,21 @@ class PerplexityLate(LateInteractionMultimodalEmbeddingBase, OnnxMultimodalModel
     def _list_supported_models(cls) -> list[DenseModelDescription]:
         return supported_perplexity_models
 
+    def _ensure_tokenizer(self) -> None:
+        # The base tokenizer alone does not mean the query tokenizer is ready.
+        with _TOKENIZER_INIT_LOCK:
+            if getattr(self, "_query_tokenizer", None) is None:
+                self._load_tokenizer(model_dir=self._model_dir)
+
     def _load_tokenizer(self, model_dir: Path) -> None:
         super()._load_tokenizer(model_dir)
         assert self.tokenizer is not None
         with (model_dir / "sentence_bert_config.json").open(encoding="utf-8") as file:
             lengths = json.load(file)
-        self._query_tokenizer = copy(self.tokenizer)
-        self._query_tokenizer.enable_truncation(max_length=lengths["query_length"])
+        query_tokenizer = copy(self.tokenizer)
+        query_tokenizer.enable_truncation(max_length=lengths["query_length"])
         self.tokenizer.enable_truncation(max_length=lengths["document_length"])
+        self._query_tokenizer = query_tokenizer
 
     def load_onnx_model(self) -> None:
         # The exported vision and language graphs use ONNX IR version 10.

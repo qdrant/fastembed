@@ -1,12 +1,18 @@
+import json
 import os
+import pickle
 import platform
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from threading import Event
 
 import numpy as np
 import pytest
 from PIL import Image
+from tokenizers import Tokenizer, models, pre_tokenizers
 
 from fastembed import LateInteractionMultimodalEmbedding
+from fastembed.late_interaction_multimodal.onnx_multimodal_model import OnnxMultimodalModel
 from fastembed.late_interaction_multimodal.perplexity_preprocessor import PerplexityImageProcessor
 from tests.config import TEST_MISC_DIR
 from tests.utils import delete_model_cache
@@ -239,6 +245,65 @@ def test_perplexity_image_grid_at_resize_boundary(image_size, expected_grid):
     pixels, grid = processor(Image.new("RGB", image_size))
     np.testing.assert_array_equal(grid, [expected_grid])
     assert pixels.shape == (np.prod(expected_grid), 1536)
+
+
+def test_perplexity_concurrent_lazy_token_count(tmp_path, monkeypatch):
+    tokenizer = Tokenizer(
+        models.WordLevel({"[PAD]": 0, "[UNK]": 1, "hello": 2, "world": 3, "[Q]": 4}, "[UNK]")
+    )
+    tokenizer.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
+    tokenizer.save(str(tmp_path / "tokenizer.json"))
+    configs = {
+        "tokenizer_config.json": {"model_max_length": 8, "pad_token": "[PAD]"},
+        "sentence_bert_config.json": {"query_length": 3, "document_length": 8},
+        "pplx_onnx_config.json": {
+            "query_template": "[Q] {text}",
+            "image_document_template": "{image}",
+            "image_token": "[IMG]",
+            "image_token_id": 5,
+            "skiplist_token_ids": [],
+        },
+    }
+    for name, config in configs.items():
+        (tmp_path / name).write_text(json.dumps(config), encoding="utf-8")
+    model = LateInteractionMultimodalEmbedding(
+        "perplexity-ai/pplx-embed-v2-late-0.6b",
+        specific_model_path=str(tmp_path),
+        lazy_load=True,
+        local_files_only=True,
+    )
+    model = pickle.loads(pickle.dumps(model))
+    tokenizer_loaded, finish_loading, second_started = Event(), Event(), Event()
+    load_tokenizer = OnnxMultimodalModel._load_tokenizer
+
+    def pause_after_base_tokenizer(self, model_dir):
+        load_tokenizer(self, model_dir)
+        tokenizer_loaded.set()
+        assert finish_loading.wait(timeout=10)
+
+    def count_with_extension():
+        second_started.set()
+        return model.token_count("hello world", include_extension=True)
+
+    monkeypatch.setattr(OnnxMultimodalModel, "_load_tokenizer", pause_after_base_tokenizer)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(model.token_count, "hello world")
+        try:
+            assert tokenizer_loaded.wait(timeout=10)
+            second = pool.submit(count_with_extension)
+            assert second_started.wait(timeout=10)
+            # Counting must wait until both tokenizers have been fully configured.
+            with pytest.raises(TimeoutError):
+                second.result(timeout=0.1)
+        finally:
+            finish_loading.set()
+        assert first.result(timeout=10) == 2
+        assert second.result(timeout=10) == 3
+
+    assert model.token_count("hello " * 20) == 3
+    assert getattr(model.model, "model", None) is None
+    restored = pickle.loads(pickle.dumps(model))
+    assert restored.token_count("hello world", include_extension=True) == 3
 
 
 def test_get_embedding_size():
