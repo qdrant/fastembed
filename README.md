@@ -209,14 +209,18 @@ scores = list(model.rerank_pairs(
 
 ## ⚡️ FastEmbed on a GPU
 
-FastEmbed supports running on GPU devices.
-It requires installation of the `fastembed-gpu` package.
+For CUDA acceleration, install `fastembed-gpu` in place of `fastembed`. Both
+distributions provide the `fastembed` import. Their ONNX Runtime dependencies
+also share the `onnxruntime` import, so installing them together can overwrite
+files needed by the CUDA execution provider. Use a fresh environment when
+switching from the CPU package.
 
 ```bash
 pip install fastembed-gpu
 ```
 
-Check our [example](https://qdrant.github.io/fastembed/examples/FastEmbed_GPU/) for detailed instructions: CUDA 12 and 13, installing CUDA and cuDNN from pip, and troubleshooting of the common issues.
+See the [GPU example](https://qdrant.github.io/fastembed/examples/FastEmbed_GPU/)
+for CUDA and cuDNN setup and for checking the providers used by a model.
 
 ```python
 from fastembed import TextEmbedding
