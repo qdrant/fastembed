@@ -8,6 +8,7 @@ import numpy as np
 from numpy.typing import NDArray
 from tokenizers import Encoding, Tokenizer
 
+from fastembed.common.coreml import requests_coreml
 from fastembed.common.onnx_model import EmbeddingWorker, OnnxModel, OnnxOutputContext, T
 from fastembed.common.preprocessor_utils import load_tokenizer
 from fastembed.common.types import Device, NumpyArray, OnnxProvider
@@ -174,7 +175,9 @@ class OnnxTextModel(OnnxModel[T]):
             if parallel == 0:
                 parallel = available_core_count()
 
-            start_method = "forkserver" if "forkserver" in get_all_start_methods() else "spawn"
+            # Metal can't compile in a forked process, so CoreML workers are spawned
+            forkserver = "forkserver" in get_all_start_methods() and not requests_coreml(providers)
+            start_method = "forkserver" if forkserver else "spawn"
             params = {
                 "model_name": model_name,
                 "cache_dir": cache_dir,

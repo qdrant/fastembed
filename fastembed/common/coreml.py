@@ -1,4 +1,6 @@
-from collections.abc import Iterable, Sequence
+import warnings
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -6,6 +8,10 @@ import numpy as np
 import onnxruntime as ort
 from loguru import logger
 
+from fastembed.common.model_description import DenseModelDescription
+from fastembed.common.model_management import ModelManagement
+from fastembed.common.onnx_external_data import link_external_data
+from fastembed.common.onnx_model import OnnxModel
 from fastembed.common.types import NumpyArray, OnnxProvider
 
 COREML_PROVIDER = "CoreMLExecutionProvider"
@@ -38,6 +44,8 @@ class CoreMLRunner:
         max_length: int | None = None,
         lengths: Sequence[int] | None = None,
         cpu_max_tokens: int | None = None,
+        cpu_run: Callable[[list[str] | None, dict[str, NumpyArray]], list[NumpyArray]]
+        | None = None,
     ):
         sizes = sorted(set(lengths or COREML_LENGTHS))
         if not all(isinstance(size, int) and size > 0 for size in sizes):
@@ -48,27 +56,35 @@ class CoreMLRunner:
         self.lengths = tuple(sizes)
         self.model_path = str(model_path)
         self.cache_dir = Path(cache_dir)
-        self.cpu_session = cpu_session
+        self.cpu_run = cpu_run or cpu_session.run
         self.cpu_max_tokens = cpu_max_tokens
         self.options = options
         self.inputs = cpu_session.get_inputs()
         self.sessions: dict[int, ort.InferenceSession] = {}
 
     def _create_session(self, length: int) -> ort.InferenceSession:
+        import fcntl  # CoreML is macOS only, fcntl isn't on Windows
+
         batch_dim, length_dim = self.inputs[0].shape[:2]
         session_options = ort.SessionOptions()
         session_options.add_free_dimension_override_by_name(batch_dim, COREML_ROWS)
         session_options.add_free_dimension_override_by_name(length_dim, length)
         # onnxruntime keys the cache by the model file, not by the overridden shape
         cache = self.cache_dir / f"{COREML_ROWS}x{length}"
-        if not cache.exists():
-            logger.info(f"Compiling {self.model_path} for CoreML at {length} tokens into {cache}")
         options = {**self.options, "ModelCacheDirectory": str(cache)}
-        return ort.InferenceSession(
-            self.model_path,
-            sess_options=session_options,
-            providers=[(COREML_PROVIDER, options), "CPUExecutionProvider"],
-        )
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        # parallel workers compile one at a time, the others load the compiled model
+        with open(cache.with_suffix(".lock"), "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if not cache.exists():
+                logger.info(
+                    f"Compiling {self.model_path} for CoreML at {length} tokens into {cache}"
+                )
+            return ort.InferenceSession(
+                self.model_path,
+                sess_options=session_options,
+                providers=[(COREML_PROVIDER, options), "CPUExecutionProvider"],
+            )
 
     def session(self, length: int) -> ort.InferenceSession:
         if length not in self.sessions:
@@ -131,7 +147,7 @@ class CoreMLRunner:
         # keep long texts within the CPU's token budget, as batching does without CoreML
         step = rows if self.cpu_max_tokens is None else max(1, self.cpu_max_tokens // width)
         return self._concat(
-            self.cpu_session.run(output_names, self._rows(chunk, start, step))
+            self.cpu_run(output_names, self._rows(chunk, start, step))
             for start in range(0, rows, step)
         )
 
@@ -142,3 +158,106 @@ class CoreMLRunner:
     @staticmethod
     def _concat(parts: Iterable[list[NumpyArray]]) -> list[NumpyArray]:
         return [cast(NumpyArray, np.concatenate(outputs)) for outputs in zip(*parts)]
+
+
+class CoreMLMixin(OnnxModel[NumpyArray], ModelManagement[DenseModelDescription]):
+    model_name: str
+    model_description: DenseModelDescription
+    providers: Sequence[OnnxProvider] | None
+    threads: int | None
+    cache_dir: str | None
+    _extra_session_options: dict[str, Any]
+    _local_files_only: bool
+    _specific_model_path: str | None
+
+    _coreml_dir: Path | None = None
+    _coreml_runner: CoreMLRunner | None = None
+    _coreml_lengths: Sequence[int] | None = None
+
+    def _init_coreml(self, lengths: Sequence[int] | None) -> None:
+        self._coreml_lengths = lengths
+        if not requests_coreml(self.providers) or self._specific_model_path:
+            return
+        if COREML_PROVIDER not in ort.get_available_providers():
+            return  # loading the model raises that the provider isn't available
+        coreml = self.model_description.coreml
+        if coreml is None:
+            warnings.warn(
+                f"{self.model_name} has no CoreML support, CoreML may run it slower than the CPU",
+                stacklevel=3,
+            )
+            return
+        if coreml.sources is None:
+            self._coreml_dir = self._model_dir
+            return
+        export = replace(
+            self.model_description,
+            sources=coreml.sources,
+            model_file=coreml.model_file or self.model_description.model_file,
+            additional_files=[],
+        )
+        self._coreml_dir = self.download_model(
+            export, str(self.cache_dir), local_files_only=self._local_files_only
+        )
+
+    def _load_coreml_model(self) -> None:
+        coreml = self.model_description.coreml
+        assert coreml is not None and self._coreml_dir is not None
+        model_file = coreml.model_file or self.model_description.model_file
+        additional_files = [] if coreml.sources else self.model_description.additional_files
+        # the CPU session runs the batches too small for CoreML
+        self._load_onnx_model(
+            model_dir=self._coreml_dir,
+            model_file=model_file,
+            threads=self.threads,
+            providers=["CPUExecutionProvider"],
+            extra_session_options=self._extra_session_options,
+            additional_files=additional_files,
+        )
+        try:
+            model_path = link_external_data(self._coreml_dir, model_file, additional_files)
+        except OSError:
+            model_path = self._coreml_dir / model_file
+        assert self.model is not None and self.tokenizer is not None and self.cache_dir
+        options = coreml_options(self.providers)  # type: ignore[arg-type]
+        cache_dir = Path(
+            options.pop("ModelCacheDirectory", None) or Path(self.cache_dir) / "coreml"
+        )
+        self._coreml_runner = CoreMLRunner(
+            model_path=model_path,
+            cache_dir=cache_dir / self.model_name.replace("/", "--"),
+            cpu_session=self.model,
+            options=options,
+            max_length=(self.tokenizer.truncation or {}).get("max_length"),
+            lengths=self._coreml_lengths,
+            cpu_max_tokens=super()._batch_token_budget(),
+            # releases the CPU session's memory after each call, as without CoreML
+            cpu_run=super()._run_model_with_shrinkage,
+        )
+
+    def warmup(self, lengths: Sequence[int] | None = None) -> None:
+        if getattr(self, "model", None) is None:
+            self.load_onnx_model()
+        if self._coreml_runner is not None:
+            self._coreml_runner.warmup(lengths)
+
+    def _run_model_with_shrinkage(
+        self, output_names: list[str] | None, onnx_input: dict[str, Any]
+    ) -> list[Any]:
+        if self._coreml_runner is not None:
+            return self._coreml_runner.run(onnx_input, output_names)
+        return super()._run_model_with_shrinkage(output_names, onnx_input)
+
+    def _batch_token_budget(self) -> int | None:
+        # CoreML pads batches to fixed shapes, smaller batches would only waste them
+        if self._coreml_dir is not None and self._max_batch_tokens is None:
+            return None
+        return super()._batch_token_budget()
+
+    def _get_worker_init_kwargs(self) -> dict[str, Any]:
+        kwargs = super()._get_worker_init_kwargs()
+        if self._coreml_lengths is not None:
+            kwargs["coreml_lengths"] = self._coreml_lengths
+        if self._max_batch_tokens is not None:
+            kwargs["max_batch_tokens"] = self._max_batch_tokens
+        return kwargs

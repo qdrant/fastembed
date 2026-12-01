@@ -65,7 +65,7 @@ class BuiltinSentenceEmbedding(OnnxTextEmbedding):
     def _run_model(
         self, onnx_input: dict[str, Any], onnx_output_names: list[str] | None = None
     ) -> NumpyArray:
-        return self._run_session(onnx_input, onnx_output_names)[1]
+        return self._run_model_with_shrinkage(onnx_output_names, onnx_input)[1]
 
 
 class BuiltinSentenceEmbeddingWorker(OnnxTextEmbeddingWorker):
