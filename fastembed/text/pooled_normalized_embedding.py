@@ -133,6 +133,63 @@ supported_pooled_normalized_models: list[DenseModelDescription] = [
         sources=ModelSource(hf="Qdrant/constella-nano"),
         model_file="model.onnx",
     ),
+    DenseModelDescription(
+        model="ai-sage/Giga-Embeddings-instruct-480M-0826",
+        dim=1024,
+        description=(
+            "Text embeddings, Unimodal (text), Russian and English, 8192 input tokens truncation, "
+            "Prefixes for queries/documents: `Instruct: {task}\\nQuery: {query}` "
+            "for queries, none for documents, 2026 year."
+        ),
+        license="mit",
+        size_in_GB=1.94,
+        sources=ModelSource(hf="ai-babai/giga-embeddings-0826-480m-onnx"),
+        model_file="onnx/model.onnx",
+    ),
+    DenseModelDescription(
+        model="ai-sage/Giga-Embeddings-instruct-480M-0826-Q",
+        dim=1024,
+        description=(
+            "Text embeddings, Unimodal (text), Russian and English, 8192 input tokens truncation, "
+            "Prefixes for queries/documents: `Instruct: {task}\\nQuery: {query}` "
+            "for queries, none for documents, 8-bit projection weights, "
+            "requires onnxruntime>=1.23, 2026 year."
+        ),
+        license="mit",
+        size_in_GB=0.92,
+        sources=ModelSource(hf="ai-babai/giga-embeddings-0826-480m-onnx"),
+        model_file="onnx/model_q8.onnx",
+        additional_files=["onnx/model_q8.data"],
+    ),
+    DenseModelDescription(
+        model="ai-sage/Giga-Embeddings-instruct-3B-0826",
+        dim=2048,
+        description=(
+            "Text embeddings, Unimodal (text), Russian and English, 8192 input tokens truncation, "
+            "Prefixes for queries/documents: `Instruct: {task}\\nQuery: {query}` "
+            "for queries, none for documents, 2026 year."
+        ),
+        license="mit",
+        size_in_GB=12.60,
+        sources=ModelSource(hf="ai-babai/giga-embeddings-0826-3b-onnx"),
+        model_file="onnx/model.onnx",
+        additional_files=["onnx/model.data"],
+    ),
+    DenseModelDescription(
+        model="ai-sage/Giga-Embeddings-instruct-3B-0826-Q",
+        dim=2048,
+        description=(
+            "Text embeddings, Unimodal (text), Russian and English, 8192 input tokens truncation, "
+            "Prefixes for queries/documents: `Instruct: {task}\\nQuery: {query}` "
+            "for queries, none for documents, 8-bit projection weights, "
+            "requires onnxruntime>=1.23, 2026 year."
+        ),
+        license="mit",
+        size_in_GB=4.30,
+        sources=ModelSource(hf="ai-babai/giga-embeddings-0826-3b-onnx"),
+        model_file="onnx/model_q8.onnx",
+        additional_files=["onnx/model_q8.data"],
+    ),
 ]
 
 
