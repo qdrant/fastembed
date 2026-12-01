@@ -1,5 +1,5 @@
-from typing import Any
 import math
+from typing import Any
 
 from PIL import Image, ImageOps
 
@@ -9,12 +9,12 @@ from fastembed.image.transform.functional import (
     convert_to_rgb,
     crop_ndarray,
     normalize,
+    pad2square,
     pil2ndarray,
     rescale,
     resize,
     resize_longest_edge,
     resize_ndarray,
-    pad2square,
 )
 
 
@@ -390,6 +390,8 @@ class Compose:
         if mode in ("CLIPImageProcessor", "SiglipImageProcessor"):
             if config.get("do_resize", False):
                 size = config["size"]
+                if isinstance(size, int):  # older CLIP configs store the shortest edge as an int
+                    size = {"shortest_edge": size}
                 if "shortest_edge" in size:
                     size = size["shortest_edge"]
                 elif "height" in size and "width" in size:
@@ -483,11 +485,11 @@ class Compose:
                 else:
                     raise ValueError(f"Invalid crop size: {crop_size_raw}")
                 transforms.append(CenterCrop(size=crop_size))
-        elif mode == "ConvNextFeatureExtractor":
-            pass
-        elif mode == "JinaCLIPImageProcessor":
-            pass
-        elif mode == "Idefics3ImageProcessor":
+        elif (
+            mode == "ConvNextFeatureExtractor"
+            or mode == "JinaCLIPImageProcessor"
+            or mode == "Idefics3ImageProcessor"
+        ):
             pass
         else:
             raise ValueError(f"Preprocessor {mode} is not supported")
@@ -534,9 +536,7 @@ class Compose:
     @staticmethod
     def _get_pad2square(transforms: list[Transform], config: dict[str, Any]) -> None:
         mode = config.get("image_processor_type", "CLIPImageProcessor")
-        if mode == "CLIPImageProcessor":
-            pass
-        elif mode == "ConvNextFeatureExtractor":
+        if mode == "CLIPImageProcessor" or mode == "ConvNextFeatureExtractor":
             pass
         elif mode == "JinaCLIPImageProcessor":
             transforms.append(

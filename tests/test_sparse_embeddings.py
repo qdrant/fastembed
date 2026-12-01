@@ -1,13 +1,12 @@
 import os
 from contextlib import contextmanager
 
-import pytest
 import numpy as np
+import pytest
 
 from fastembed.sparse.bm25 import Bm25
 from fastembed.sparse.sparse_text_embedding import SparseTextEmbedding
 from tests.utils import delete_model_cache, is_manual_run, should_test_model
-
 
 CANONICAL_COLUMN_VALUES = {
     "prithivida/Splade_PP_en_v1": {
@@ -149,7 +148,7 @@ def model_cache():
     yield get_model
 
     if is_ci:
-        for name, model in cache.items():
+        for model in cache.values():
             delete_model_cache(model.model._model_dir)
     cache.clear()
 
@@ -288,6 +287,13 @@ def test_stem_case_insensitive_stopwords(model_cache) -> None:
         assert result == expected, f"Expected {expected}, but got {result}"
         bm25_instance.stopwords = original_stopwords
         bm25_instance.punctuation = original_punctuation
+
+
+def test_stem_cache_skips_overlong_tokens() -> None:
+    model = Bm25("Qdrant/bm25", language="english")
+
+    assert model._stem(["running", "x" * 41]) == ["run"]
+    assert model._cached_stem.cache_info().currsize == 1
 
 
 @pytest.mark.parametrize("disable_stemmer", [True, False])

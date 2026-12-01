@@ -1,18 +1,18 @@
 import contextlib
-import os
+from collections.abc import Iterable, Sequence
 from multiprocessing import get_all_start_methods
 from pathlib import Path
-from typing import Any, Iterable, Sequence, Type
+from typing import Any
 
 import numpy as np
 from PIL import Image
 from tokenizers import Encoding, Tokenizer
 
-from fastembed.common import OnnxProvider, ImageInput
+from fastembed.common import ImageInput, OnnxProvider
 from fastembed.common.onnx_model import EmbeddingWorker, OnnxModel, OnnxOutputContext, T
-from fastembed.common.preprocessor_utils import load_tokenizer, load_preprocessor
-from fastembed.common.types import NumpyArray, Device
-from fastembed.common.utils import iter_batch
+from fastembed.common.preprocessor_utils import load_preprocessor, load_tokenizer
+from fastembed.common.types import Device, NumpyArray
+from fastembed.common.utils import available_core_count, iter_batch
 from fastembed.image.transform.operators import Compose
 from fastembed.parallel_processor import ParallelWorkerPool
 
@@ -43,11 +43,11 @@ class OnnxMultimodalModel(OnnxModel[T]):
         return onnx_input
 
     @classmethod
-    def _get_text_worker_class(cls) -> Type["TextEmbeddingWorker[T]"]:
+    def _get_text_worker_class(cls) -> type["TextEmbeddingWorker[T]"]:
         raise NotImplementedError("Subclasses must implement this method")
 
     @classmethod
-    def _get_image_worker_class(cls) -> Type["ImageEmbeddingWorker[T]"]:
+    def _get_image_worker_class(cls) -> type["ImageEmbeddingWorker[T]"]:
         raise NotImplementedError("Subclasses must implement this method")
 
     def _post_process_onnx_image_output(self, output: OnnxOutputContext) -> Iterable[T]:
@@ -119,7 +119,7 @@ class OnnxMultimodalModel(OnnxModel[T]):
             )
 
         onnx_input = self._preprocess_onnx_text_input(onnx_input, **kwargs)
-        model_output = self.model.run(self.ONNX_OUTPUT_NAMES, onnx_input)  # type: ignore[union-attr]
+        model_output = self._run_model_with_shrinkage(self.ONNX_OUTPUT_NAMES, onnx_input)
         return OnnxOutputContext(
             model_output=model_output[0],
             attention_mask=onnx_input.get("attention_mask", attention_mask),
@@ -147,9 +147,8 @@ class OnnxMultimodalModel(OnnxModel[T]):
             documents = [documents]
             is_small = True
 
-        if isinstance(documents, list):
-            if len(documents) < batch_size:
-                is_small = True
+        if isinstance(documents, list) and len(documents) < batch_size:
+            is_small = True
 
         if parallel is None or is_small:
             if not hasattr(self, "model") or self.model is None:
@@ -158,7 +157,7 @@ class OnnxMultimodalModel(OnnxModel[T]):
                 yield from self._post_process_onnx_text_output(self.onnx_embed_text(batch))
         else:
             if parallel == 0:
-                parallel = os.cpu_count()
+                parallel = available_core_count()
 
             start_method = "forkserver" if "forkserver" in get_all_start_methods() else "spawn"
             params = {
@@ -195,7 +194,7 @@ class OnnxMultimodalModel(OnnxModel[T]):
             encoded = np.array(self.processor(image_files))
         onnx_input = {"pixel_values": encoded}
         onnx_input = self._preprocess_onnx_image_input(onnx_input, **kwargs)
-        model_output = self.model.run(None, onnx_input)  # type: ignore[union-attr]
+        model_output = self._run_model_with_shrinkage(None, onnx_input)
         embeddings = model_output[0].reshape(len(images), -1)
         return OnnxOutputContext(model_output=embeddings)
 
@@ -231,7 +230,7 @@ class OnnxMultimodalModel(OnnxModel[T]):
                 yield from self._post_process_onnx_image_output(self.onnx_embed_image(batch))
         else:
             if parallel == 0:
-                parallel = os.cpu_count()
+                parallel = available_core_count()
 
             start_method = "forkserver" if "forkserver" in get_all_start_methods() else "spawn"
             params = {
