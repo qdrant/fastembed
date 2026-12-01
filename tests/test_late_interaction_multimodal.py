@@ -161,19 +161,43 @@ def test_single_embedding_query(model_cache):
             assert np.allclose(result[:token_num, :abridged_dim], expected_result, atol=2e-3)
 
 
-def test_perplexity_canonical_vectors(model_cache):
+@pytest.mark.parametrize(
+    ("model_name", "expected_query", "expected_image"),
     # FP32 Sentence Transformers MultiVectorEncoder on the original Perplexity weights.
-    expected_query = [
-        [-0.00038, 0.01505, -0.04223, -0.02007, 0.17135, 0.17601],
-        [0.09342, 0.12005, 0.08629, -0.10353, 0.01443, 0.21334],
-        [0.12394, 0.11997, 0.11953, -0.05008, -0.02346, 0.15966],
-    ]
-    expected_image = [
-        [0.22191, 0.06218, 0.09694, -0.01589, 0.14960, 0.12065],
-        [0.21722, 0.06457, 0.09866, -0.02809, 0.12895, 0.11873],
-        [0.19834, 0.05031, 0.10858, -0.00935, 0.09755, 0.09504],
-    ]
-    with model_cache("perplexity-ai/pplx-embed-v2-late-0.6b") as model:
+    [
+        pytest.param(
+            "perplexity-ai/pplx-embed-v2-late-0.6b",
+            [
+                [-0.00038, 0.01505, -0.04223, -0.02007, 0.17135, 0.17601],
+                [0.09342, 0.12005, 0.08629, -0.10353, 0.01443, 0.21334],
+                [0.12394, 0.11997, 0.11953, -0.05008, -0.02346, 0.15966],
+            ],
+            [
+                [0.22191, 0.06218, 0.09694, -0.01589, 0.14960, 0.12065],
+                [0.21722, 0.06457, 0.09866, -0.02809, 0.12895, 0.11873],
+                [0.19834, 0.05031, 0.10858, -0.00935, 0.09755, 0.09504],
+            ],
+            id="0.6b",
+        ),
+        pytest.param(
+            "perplexity-ai/pplx-embed-v2-late-9b",
+            [
+                [0.01068, 0.02011, -0.04858, 0.02259, 0.13333, 0.15523],
+                [0.11393, 0.12367, 0.08735, -0.08529, 0.00534, 0.20781],
+                [0.11186, 0.10653, 0.10772, -0.03917, -0.03495, 0.15315],
+            ],
+            [
+                [0.22091, 0.06456, 0.09596, -0.01695, 0.14810, 0.12036],
+                [0.21564, 0.06329, 0.09764, -0.02878, 0.12724, 0.11979],
+                [0.19904, 0.04125, 0.10763, -0.00498, 0.08072, 0.09749],
+            ],
+            marks=pytest.mark.skipif(bool(os.getenv("CI")), reason="9B is too large for CI"),
+            id="9b",
+        ),
+    ],
+)
+def test_perplexity_canonical_vectors(model_cache, model_name, expected_query, expected_image):
+    with model_cache(model_name) as model:
         query = next(model.embed_text(queries[0]))
         paths = [TEST_MISC_DIR / "image.jpeg", TEST_MISC_DIR / "small_image.jpeg"]
         large, small = model.embed_image(paths, batch_size=2)
@@ -195,6 +219,9 @@ def test_get_embedding_size():
     assert LateInteractionMultimodalEmbedding.get_embedding_size(model_name) == 128
 
     model_name = "Qdrant/colmodernvbert"
+    assert LateInteractionMultimodalEmbedding.get_embedding_size(model_name) == 128
+
+    model_name = "perplexity-ai/pplx-embed-v2-late-9b"
     assert LateInteractionMultimodalEmbedding.get_embedding_size(model_name) == 128
 
 

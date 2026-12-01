@@ -26,6 +26,13 @@ from fastembed.late_interaction_multimodal.perplexity_preprocessor import Perple
 
 _EMBED_TOKENS = "onnx/embed_tokens.onnx"
 _VISION_ENCODER = "onnx/vision_encoder.onnx"
+_PERPLEXITY_FILES = [
+    _EMBED_TOKENS,
+    _VISION_ENCODER,
+    "pplx_onnx_config.json",
+    "processor_config.json",
+    "sentence_bert_config.json",
+]
 
 supported_perplexity_models: list[DenseModelDescription] = [
     DenseModelDescription(
@@ -36,12 +43,21 @@ supported_perplexity_models: list[DenseModelDescription] = [
         size_in_GB=2.38,
         sources=ModelSource(hf="nicolasembleton/pplx-embed-v2-late-0.6b-ONNX"),
         model_file="onnx/text_model.onnx",
+        additional_files=_PERPLEXITY_FILES,
+    ),
+    DenseModelDescription(
+        model="perplexity-ai/pplx-embed-v2-late-9b",
+        dim=128,
+        description="Perplexity's multilingual late-interaction model for text and images, 2026.",
+        license="mit",
+        size_in_GB=33.59,
+        sources=ModelSource(hf="ai-babai/pplx-embed-v2-late-9b-onnx"),
+        model_file="onnx/text_model.onnx",
         additional_files=[
-            _EMBED_TOKENS,
-            _VISION_ENCODER,
-            "pplx_onnx_config.json",
-            "processor_config.json",
-            "sentence_bert_config.json",
+            *_PERPLEXITY_FILES,
+            "onnx/embed_tokens.onnx_data",
+            "onnx/vision_encoder.onnx.data",
+            "onnx/text_model.onnx.data",
         ],
     ),
 ]
