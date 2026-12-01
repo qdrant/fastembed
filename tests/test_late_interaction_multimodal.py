@@ -161,6 +161,32 @@ def test_single_embedding_query(model_cache):
             assert np.allclose(result[:token_num, :abridged_dim], expected_result, atol=2e-3)
 
 
+def test_perplexity_canonical_vectors(model_cache):
+    # FP32 Sentence Transformers MultiVectorEncoder on the original Perplexity weights.
+    expected_query = [
+        [-0.00038, 0.01505, -0.04223, -0.02007, 0.17135, 0.17601],
+        [0.09342, 0.12005, 0.08629, -0.10353, 0.01443, 0.21334],
+        [0.12394, 0.11997, 0.11953, -0.05008, -0.02346, 0.15966],
+    ]
+    expected_image = [
+        [0.22191, 0.06218, 0.09694, -0.01589, 0.14960, 0.12065],
+        [0.21722, 0.06457, 0.09866, -0.02809, 0.12895, 0.11873],
+        [0.19834, 0.05031, 0.10858, -0.00935, 0.09755, 0.09504],
+    ]
+    with model_cache("perplexity-ai/pplx-embed-v2-late-0.6b") as model:
+        query = next(model.embed_text(queries[0]))
+        paths = [TEST_MISC_DIR / "image.jpeg", TEST_MISC_DIR / "small_image.jpeg"]
+        large, small = model.embed_image(paths, batch_size=2)
+        small_alone = next(model.embed_image(paths[1]))
+
+    assert query.shape == (3, 128)
+    assert large.shape == (303, 128)
+    assert small.shape == (39, 128)
+    np.testing.assert_allclose(query[:, :6], expected_query, atol=2e-3)
+    np.testing.assert_allclose(large[:3, :6], expected_image, atol=2e-3)
+    np.testing.assert_allclose(small, small_alone, atol=1e-3)
+
+
 def test_get_embedding_size():
     model_name = "Qdrant/colpali-v1.3-fp16"
     assert LateInteractionMultimodalEmbedding.get_embedding_size(model_name) == 128
