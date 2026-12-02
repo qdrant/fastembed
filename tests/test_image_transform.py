@@ -130,10 +130,49 @@ def test_normalize_channel_count_mismatch_raises(
         (CenterCrop(size=(224, 224)), (1600, 1200)),  # no resize to go by
     ],
 )
+@pytest.mark.parametrize("orientation", [1, 6])
 def test_open_image_decodes_large_jpegs_at_a_reduced_scale(
-    tmp_path: Path, first: Transform, expected: tuple[int, int]
+    tmp_path: Path, first: Transform, expected: tuple[int, int], orientation: int
 ) -> None:
     path = tmp_path / "photo.jpeg"
-    Image.new("RGB", (1600, 1200)).save(path)
+    exif = Image.Exif()
+    exif[274] = orientation
+    Image.new("RGB", (1600, 1200)).save(path, exif=exif)
     with Compose([ConvertToRGB(), first]).open_image(path) as image:
+        assert image.size == (expected[::-1] if orientation == 6 else expected)
+
+
+@pytest.mark.parametrize("orientation", range(1, 9))
+@pytest.mark.parametrize(
+    ("size", "unrotated_size", "rotated_size"),
+    [
+        ((64, 400), (800, 200), (800, 3200)),
+        ((400, 64), (3200, 800), (200, 800)),
+    ],
+)
+def test_open_image_rectangular_resize_respects_exif_orientation(
+    tmp_path: Path,
+    orientation: int,
+    size: tuple[int, int],
+    unrotated_size: tuple[int, int],
+    rotated_size: tuple[int, int],
+) -> None:
+    """JPEG decoding must leave enough pixels after the EXIF axes are swapped."""
+    path = tmp_path / "photo.jpeg"
+    exif = Image.Exif()
+    exif[274] = orientation
+    Image.new("RGB", (3200, 800)).save(path, exif=exif)
+    processor = Compose.from_config(
+        {
+            "do_resize": True,
+            "size": {"height": size[0], "width": size[1]},
+            "do_rescale": False,
+        }
+    )
+
+    with processor.open_image(path) as image:
+        # A 400 px target on the 800 px display edge needs a full decode;
+        # on the 3200 px display edge it still permits a 1/4 decode.
+        expected = rotated_size if orientation in (5, 6, 7, 8) else unrotated_size
         assert image.size == expected
+        assert np.asarray(processor([image])).shape == (1, 3, *size)

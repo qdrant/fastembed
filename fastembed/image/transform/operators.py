@@ -290,8 +290,12 @@ class Compose:
         would shrink it more than `DRAFT_MARGIN` times anyway, which skips most of the work of
         decoding a large photo."""
         image = Image.open(path)
-        size = self._draft_size(image.size)
+        # The resize sees the EXIF-oriented axes, while draft needs the stored axes.
+        swaps_axes = image.getexif().get(274) in (5, 6, 7, 8)
+        size = self._draft_size(image.size[::-1] if swaps_axes else image.size)
         if size is not None:
+            if swaps_axes:
+                size = size[::-1]
             image.draft(image.mode, size)  # a no-op for formats other than JPEG
         # phone cameras store photos rotated, with an EXIF tag saying how to display them;
         # this loads the pixels, so it must come after draft
