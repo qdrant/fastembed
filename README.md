@@ -242,11 +242,24 @@ embedding_model = TextEmbedding(
     model_name="BAAI/bge-small-en-v1.5",
     providers=["CoreMLExecutionProvider"]
 )
-embedding_model.warmup()
 print("The model BAAI/bge-small-en-v1.5 is ready to use on Apple Silicon.")
 ```
 
-The model is compiled for the GPU on first use, which can take a few minutes for larger models. `warmup()` does it upfront.
+Creating the model compiles it for the GPU the first time, which can take a few minutes for larger models, and loads the compiled model from the cache after that. With `lazy_load=True`, this happens when the model is first used instead, or when you call `warmup()`.
+
+CoreML runs batches of 16 texts padded to a fixed number of tokens, and FastEmbed compiles a version of the model for each of these lengths: 64, 256, and 512 tokens by default. Each length takes its own memory, load time, and disk space. For `BAAI/bge-base-en-v1.5` on an M2 Max, each one adds about 0.45 GB of memory, 30 seconds of load time, and 1.5 GB of disk space. More lengths waste less work on padding, which speeds up texts of mixed lengths, while fewer lengths save memory. Set them with `coreml_lengths`:
+
+```python
+embedding_model = TextEmbedding(
+    model_name="BAAI/bge-base-en-v1.5",
+    providers=["CoreMLExecutionProvider"],
+    coreml_lengths=(64, 128, 256, 384, 512),  # mixed lengths about 6% faster, 0.9 GB more memory
+)
+```
+
+Fewer than 4 texts at a time, such as single queries, run on the CPU, and so do texts longer than the largest length.
+
+The compiled models are stored in `cache_dir`. By default it's a temporary directory that macOS can clear, which means compiling again, so pass a permanent `cache_dir` or set `FASTEMBED_CACHE_PATH`.
 
 ## Usage with Qdrant
 

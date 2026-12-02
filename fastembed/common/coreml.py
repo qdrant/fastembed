@@ -1,3 +1,6 @@
+import os
+import threading
+import time
 import warnings
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import replace
@@ -16,7 +19,9 @@ from fastembed.common.types import NumpyArray, OnnxProvider
 
 COREML_PROVIDER = "CoreMLExecutionProvider"
 COREML_ROWS = 16
-COREML_LENGTHS = (64, 128, 256, 384, 512)
+# each length is its own compiled model with another copy of the weights. Without 128 and 384,
+# bge-base took 28% less memory, ran as fast on short texts and 6% slower on mixed lengths
+COREML_LENGTHS = (64, 256, 512)
 # smaller batches, e.g. single queries, are faster on the CPU than padded to 16 rows
 COREML_MIN_ROWS = 4
 DEFAULT_COREML_OPTIONS = {"ModelFormat": "MLProgram", "MLComputeUnits": "CPUAndGPU"}
@@ -61,42 +66,80 @@ class CoreMLRunner:
         self.options = options
         self.inputs = cpu_session.get_inputs()
         self.sessions: dict[int, ort.InferenceSession] = {}
+        self._sessions_lock = threading.Lock()
+        # False once the cache couldn't be written, e.g. a read-only cache_dir
+        self._cache_writable = True
 
     def _create_session(self, length: int) -> ort.InferenceSession:
-        import fcntl  # CoreML is macOS only, fcntl isn't on Windows
-
         batch_dim, length_dim = self.inputs[0].shape[:2]
         session_options = ort.SessionOptions()
         session_options.add_free_dimension_override_by_name(batch_dim, COREML_ROWS)
         session_options.add_free_dimension_override_by_name(length_dim, length)
-        # onnxruntime keys the cache by the model file, not by the overridden shape
-        cache = self.cache_dir / f"{COREML_ROWS}x{length}"
-        options = {**self.options, "ModelCacheDirectory": str(cache)}
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        # processes compile one at a time, the others load the compiled model
-        with open(cache.with_suffix(".lock"), "w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            if not cache.exists():
-                logger.info(
-                    f"Compiling {self.model_path} for CoreML at {length} tokens into {cache}"
-                )
+
+        def create(options: dict[str, Any]) -> ort.InferenceSession:
             return ort.InferenceSession(
                 self.model_path,
                 sess_options=session_options,
                 providers=[(COREML_PROVIDER, options), "CPUExecutionProvider"],
             )
 
+        # onnxruntime keys the cache by the model file, not by the overridden shape
+        cache = self.cache_dir / f"{COREML_ROWS}x{length}"
+        lock = self._lock_cache(cache)
+        if lock is None:
+            # onnxruntime compiles into a temporary directory instead
+            return create(self.options)
+        try:
+            if not cache.exists():
+                logger.info(
+                    f"Compiling {self.model_path} for CoreML at {length} tokens into {cache}"
+                )
+            return create({**self.options, "ModelCacheDirectory": str(cache)})
+        finally:
+            os.close(lock)
+
+    def _lock_cache(self, cache: Path) -> int | None:
+        """Locks `cache`, so that processes compile one at a time and the others load the
+        compiled model. Returns the lock's file descriptor, None if the cache can't be written."""
+        if not self._cache_writable:
+            return None
+        lock = None
+        try:
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            lock = os.open(cache.with_suffix(".lock"), os.O_WRONLY | os.O_CREAT, 0o644)
+            import fcntl  # CoreML is macOS only, fcntl isn't on Windows
+
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            return lock
+        except OSError as error:
+            if lock is not None:
+                os.close(lock)
+            self._cache_writable = False
+            logger.warning(
+                f"Could not write the CoreML cache in {self.cache_dir}: {error}. CoreML compiles "
+                f"{self.model_path} again in every process, which can take minutes. Pass a "
+                "writable cache_dir, or a writable ModelCacheDirectory in the "
+                f"{COREML_PROVIDER} options."
+            )
+            return None
+
     def session(self, length: int) -> ort.InferenceSession:
         if length not in self.sessions:
-            self.sessions[length] = self._create_session(length)
+            # threads that need a length first, e.g. in a web server, would each load it
+            with self._sessions_lock:
+                if length not in self.sessions:
+                    self.sessions[length] = self._create_session(length)
         return self.sessions[length]
 
     def warmup(self, lengths: Sequence[int] | None = None) -> None:
-        """Compiles `lengths`, all by default, running one batch each: CoreML finishes
-        compiling for the device on the first run."""
-        for length in lengths or self.lengths:
-            if length not in self.lengths:
-                raise ValueError(f"{length} is not one of the CoreML lengths {self.lengths}")
+        """Loads `lengths` that aren't loaded yet, all by default, running one batch each:
+        CoreML finishes compiling for the device on the first run."""
+        lengths = lengths or self.lengths
+        if unknown := [length for length in lengths if length not in self.lengths]:
+            raise ValueError(f"{unknown} aren't among the CoreML lengths {self.lengths}")
+        pending = [length for length in dict.fromkeys(lengths) if length not in self.sessions]
+        for number, length in enumerate(pending, 1):
+            start = time.perf_counter()
             feed = {
                 model_input.name: np.full(
                     (COREML_ROWS, length),
@@ -106,6 +149,10 @@ class CoreMLRunner:
                 for model_input in self.inputs
             }
             self.session(length).run(None, feed)
+            logger.info(
+                f"Loaded CoreML length {length} in {time.perf_counter() - start:.1f} s, "
+                f"{len(pending) - number} left"
+            )
 
     def run(
         self, onnx_input: dict[str, NumpyArray], output_names: list[str] | None = None
@@ -166,6 +213,7 @@ class CoreMLMixin(OnnxModel[NumpyArray], ModelManagement[DenseModelDescription])
     providers: Sequence[OnnxProvider] | None
     threads: int | None
     cache_dir: str | None
+    lazy_load: bool
     _extra_session_options: dict[str, Any]
     _local_files_only: bool
     _specific_model_path: str | None
@@ -196,9 +244,20 @@ class CoreMLMixin(OnnxModel[NumpyArray], ModelManagement[DenseModelDescription])
             model_file=coreml.model_file or self.model_description.model_file,
             additional_files=[],
         )
-        self._coreml_dir = self.download_model(
-            export, str(self.cache_dir), local_files_only=self._local_files_only
-        )
+        try:
+            self._coreml_dir = self.download_model(
+                export, str(self.cache_dir), local_files_only=self._local_files_only
+            )
+        except (OSError, ValueError) as error:
+            # the model itself is there, so run it rather than fail, e.g. offline
+            warnings.warn(
+                f"Could not download {coreml.sources.hf}, the CoreML version of "
+                f"{self.model_name}, so the model runs on the CPU. To use CoreML, load it once "
+                "while huggingface.co (or an `HF_ENDPOINT` mirror) is reachable, without "
+                f"`local_files_only=True` or `HF_HUB_OFFLINE=1`. The error: {error}",
+                stacklevel=3,
+            )
+            self.providers = ["CPUExecutionProvider"]
 
     def _load_coreml_model(self) -> None:
         coreml = self.model_description.coreml
@@ -234,6 +293,10 @@ class CoreMLMixin(OnnxModel[NumpyArray], ModelManagement[DenseModelDescription])
             # releases the CPU session's memory after each call, as without CoreML
             cpu_run=super()._run_model_with_shrinkage,
         )
+        if not self.lazy_load:
+            # ready once the constructor returns, as without CoreML, otherwise lengths load on
+            # first use or in warmup()
+            self._coreml_runner.warmup()
 
     def warmup(self, lengths: Sequence[int] | None = None) -> None:
         if getattr(self, "model", None) is None:
