@@ -127,10 +127,11 @@ class TextEmbedding(TextEmbeddingBase):
                 mmap (bool): For static models (minishlab potion), whether to memory-map the
                     embedding matrix instead of reading it into memory. Defaults to False.
                 coreml_lengths (Sequence[int]): For CoreML, the token lengths to compile.
-                    Longer texts run on the CPU. Each length takes its own memory and load
-                    time, while more lengths pad less. Lengths over the model's limit are
-                    replaced by the limit, e.g. 77 for CLIP. The constructor loads all of them,
-                    or with `lazy_load=True` each on first use. Defaults to (64, 256, 512).
+                    Longer texts run on the CPU, batched by `max_batch_tokens` as without
+                    CoreML. Each length takes its own memory and load time, while more lengths
+                    pad less. Lengths over the model's limit are replaced by the limit, e.g. 77
+                    for CLIP. The constructor loads all of them, or with `lazy_load=True` each
+                    on first use. Defaults to (64, 256, 512).
         """
         super().__init__(model_name, cache_dir, threads, **kwargs)
         if model_name.lower() == "jinaai/jina-embeddings-v2-base-de":

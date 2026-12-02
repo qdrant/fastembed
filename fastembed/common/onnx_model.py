@@ -212,6 +212,10 @@ class OnnxModel(Generic[T]):
             return self._max_batch_tokens or None
         return MAX_BATCH_TOKENS
 
+    def _unbudgeted_length(self) -> int:
+        """Batches of texts up to this many tokens hold `batch_size` texts despite the budget."""
+        return 0
+
     @cached_property
     def _attention_heads(self) -> int | None:
         """Attention heads per layer from config.json, None when the model doesn't say."""
