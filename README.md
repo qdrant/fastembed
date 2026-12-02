@@ -236,21 +236,19 @@ FastEmbed can run `TextEmbedding` models on Apple Silicon GPUs through CoreML, w
 ```python
 from fastembed import TextEmbedding
 
-embedding_model = TextEmbedding("BAAI/bge-small-en-v1.5", providers=["CoreMLExecutionProvider"])
+embedding_model = TextEmbedding(
+    "BAAI/bge-small-en-v1.5",
+    providers=["CoreMLExecutionProvider"],
+    coreml_lengths=(128, 512),  # defaults to (64, 128, 256, 384, 512)
+)
 
 # the models that support CoreML
 print([model["model"] for model in TextEmbedding.list_supported_models() if model["coreml"]])
 ```
 
-Other `TextEmbedding` models print a warning, since CoreML may run them slower than the CPU. Sparse, late interaction, image, and reranking models have no CoreML support.
+Creating the model compiles it for each token length in `coreml_lengths` and caches it, which can take a few minutes for larger models. With `lazy_load=True`, each length compiles on first use or with `warmup()`. The default cache is in a temporary folder that macOS clears, so set `cache_dir` or `FASTEMBED_CACHE_PATH` to avoid compiling again.
 
-Creating the model compiles it for the GPU the first time, which can take a few minutes for larger models, and loads the compiled model from the cache after that. With `lazy_load=True`, this happens when the model is first used instead, or when you call `warmup()`.
-
-CoreML runs batches of 16 texts padded to a fixed number of tokens, and FastEmbed compiles a version of the model for each of these lengths: 64, 256, and 512 tokens by default. Each length takes its own memory, load time, and disk space. For `BAAI/bge-base-en-v1.5` on an M2 Max, each one adds about 0.45 GB of memory, 30 seconds of load time, and 1.5 GB of disk space. More lengths waste less work on padding, which speeds up texts of mixed lengths, while fewer lengths save memory. Set them with `coreml_lengths`: for example, `coreml_lengths=(64, 128, 256, 384, 512)` makes texts of mixed lengths about 6% faster and takes 0.9 GB more memory.
-
-Fewer than 4 texts at a time, such as single queries, run on the CPU, and so do texts longer than the largest length.
-
-The compiled models are stored in `cache_dir`. By default it's a temporary directory that macOS can clear, which means compiling again, so pass a permanent `cache_dir` or set `FASTEMBED_CACHE_PATH`.
+Texts are padded to the next length, and longer texts run on the CPU. More lengths take more memory and disk but pad less, so they can be faster. Pick lengths that fit your dataset.
 
 ## Usage with Qdrant
 
