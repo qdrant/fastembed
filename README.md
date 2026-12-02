@@ -242,11 +242,10 @@ embedding_model = TextEmbedding(
     model_name="BAAI/bge-small-en-v1.5",
     providers=["CoreMLExecutionProvider"]
 )
-embedding_model.warmup()
 print("The model BAAI/bge-small-en-v1.5 is ready to use on Apple Silicon.")
 ```
 
-The model is compiled for the GPU on first use, which can take a few minutes for larger models. `warmup()` does it upfront.
+Creating the model compiles it for the GPU the first time, which can take a few minutes for larger models, and loads the compiled model from the cache after that. With `lazy_load=True`, this happens when the model is first used instead, or when you call `warmup()`.
 
 ## Usage with Qdrant
 

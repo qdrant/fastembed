@@ -128,7 +128,8 @@ class TextEmbedding(TextEmbeddingBase):
                     embedding matrix instead of reading it into memory. Defaults to False.
                 coreml_lengths (Sequence[int]): For CoreML, the token lengths to compile.
                     Longer texts run on the CPU. Lengths over the model's limit are replaced
-                    by the limit, e.g. 77 for CLIP. Defaults to (64, 128, 256, 384, 512).
+                    by the limit, e.g. 77 for CLIP. The constructor loads all of them, or with
+                    `lazy_load=True` each on first use. Defaults to (64, 128, 256, 384, 512).
         """
         super().__init__(model_name, cache_dir, threads, **kwargs)
         if model_name.lower() == "jinaai/jina-embeddings-v2-base-de":
@@ -243,7 +244,8 @@ class TextEmbedding(TextEmbeddingBase):
         yield from self.model.passage_embed(texts, **kwargs)
 
     def warmup(self, lengths: Sequence[int] | None = None) -> None:
-        """Loads the model and, for CoreML, compiles `lengths` (all by default) up front.
+        """Loads the model and, for CoreML, loads `lengths` (all by default) up front, compiling
+        them the first time. Without `lazy_load=True`, the constructor already loads them all.
 
         `lengths` must be among the model's CoreML lengths, after the model's limit applies.
         """

@@ -1,4 +1,6 @@
 import os
+import threading
+import time
 import warnings
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import replace
@@ -47,6 +49,7 @@ class CoreMLRunner:
         cpu_max_tokens: int | None = None,
         cpu_run: Callable[[list[str] | None, dict[str, NumpyArray]], list[NumpyArray]]
         | None = None,
+        name: str | None = None,
     ):
         sizes = sorted(set(lengths or COREML_LENGTHS))
         if not all(isinstance(size, int) and size > 0 for size in sizes):
@@ -56,12 +59,14 @@ class CoreMLRunner:
             sizes = [size for size in sizes if size < max_length] + [max_length]
         self.lengths = tuple(sizes)
         self.model_path = str(model_path)
+        self.name = name or self.model_path  # for logs
         self.cache_dir = Path(cache_dir)
         self.cpu_run = cpu_run or cpu_session.run
         self.cpu_max_tokens = cpu_max_tokens
         self.options = options
         self.inputs = cpu_session.get_inputs()
         self.sessions: dict[int, ort.InferenceSession] = {}
+        self._sessions_lock = threading.Lock()
         # False once the cache couldn't be written, e.g. a read-only cache_dir
         self._cache_writable = True
 
@@ -86,9 +91,7 @@ class CoreMLRunner:
             return create(self.options)
         try:
             if not cache.exists():
-                logger.info(
-                    f"Compiling {self.model_path} for CoreML at {length} tokens into {cache}"
-                )
+                logger.info(f"Compiling {self.name} for CoreML at {length} tokens into {cache}")
             return create({**self.options, "ModelCacheDirectory": str(cache)})
         finally:
             os.close(lock)
@@ -112,7 +115,7 @@ class CoreMLRunner:
             self._cache_writable = False
             logger.warning(
                 f"Could not write the CoreML cache in {self.cache_dir}: {error}. CoreML compiles "
-                f"{self.model_path} again in every process, which can take minutes. Pass a "
+                f"{self.name} again in every process, which can take minutes. Pass a "
                 "writable cache_dir, or a writable ModelCacheDirectory in the "
                 f"{COREML_PROVIDER} options."
             )
@@ -120,15 +123,24 @@ class CoreMLRunner:
 
     def session(self, length: int) -> ort.InferenceSession:
         if length not in self.sessions:
-            self.sessions[length] = self._create_session(length)
+            # threads that need a length first, e.g. in a web server, would each load it
+            with self._sessions_lock:
+                if length not in self.sessions:
+                    self.sessions[length] = self._create_session(length)
         return self.sessions[length]
 
     def warmup(self, lengths: Sequence[int] | None = None) -> None:
-        """Compiles `lengths`, all by default, running one batch each: CoreML finishes
-        compiling for the device on the first run."""
-        for length in lengths or self.lengths:
-            if length not in self.lengths:
-                raise ValueError(f"{length} is not one of the CoreML lengths {self.lengths}")
+        """Loads `lengths` that aren't loaded yet, all by default, running one batch each:
+        CoreML finishes compiling for the device on the first run."""
+        lengths = lengths or self.lengths
+        if unknown := [length for length in lengths if length not in self.lengths]:
+            raise ValueError(f"{unknown} aren't among the CoreML lengths {self.lengths}")
+        pending = [length for length in dict.fromkeys(lengths) if length not in self.sessions]
+        start = time.perf_counter()
+        for number, length in enumerate(pending, 1):
+            logger.info(
+                f"Loading {self.name} for CoreML at {length} tokens ({number} of {len(pending)})"
+            )
             feed = {
                 model_input.name: np.full(
                     (COREML_ROWS, length),
@@ -138,6 +150,8 @@ class CoreMLRunner:
                 for model_input in self.inputs
             }
             self.session(length).run(None, feed)
+        if pending:
+            logger.info(f"Loaded {self.name} for CoreML in {time.perf_counter() - start:.0f} s")
 
     def run(
         self, onnx_input: dict[str, NumpyArray], output_names: list[str] | None = None
@@ -198,6 +212,7 @@ class CoreMLMixin(OnnxModel[NumpyArray], ModelManagement[DenseModelDescription])
     providers: Sequence[OnnxProvider] | None
     threads: int | None
     cache_dir: str | None
+    lazy_load: bool
     _extra_session_options: dict[str, Any]
     _local_files_only: bool
     _specific_model_path: str | None
@@ -276,7 +291,12 @@ class CoreMLMixin(OnnxModel[NumpyArray], ModelManagement[DenseModelDescription])
             cpu_max_tokens=super()._batch_token_budget(),
             # releases the CPU session's memory after each call, as without CoreML
             cpu_run=super()._run_model_with_shrinkage,
+            name=self.model_name,
         )
+        if not self.lazy_load:
+            # ready once the constructor returns, as without CoreML, otherwise lengths load on
+            # first use or in warmup()
+            self._coreml_runner.warmup()
 
     def warmup(self, lengths: Sequence[int] | None = None) -> None:
         if getattr(self, "model", None) is None:
