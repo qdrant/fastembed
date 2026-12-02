@@ -16,6 +16,7 @@ from fastembed.common.model_management import ModelManagement
 from fastembed.common.onnx_external_data import link_external_data
 from fastembed.common.onnx_model import OnnxModel
 from fastembed.common.types import NumpyArray, OnnxProvider
+from fastembed.common.utils import ATTENTION_HEADS
 
 COREML_PROVIDER = "CoreMLExecutionProvider"
 COREML_ROWS = 16
@@ -282,6 +283,13 @@ class CoreMLMixin(OnnxModel[NumpyArray], ModelManagement[DenseModelDescription])
         cache_dir = Path(
             options.pop("ModelCacheDirectory", None) or Path(self.cache_dir) / "coreml"
         )
+        cpu_max_tokens = self._batch_token_budget()
+        if cpu_max_tokens is not None:
+            # batching gives long texts more tokens when the model has fewer attention heads, so
+            # the CPU runs each batch of them in one go
+            cpu_max_tokens = (
+                cpu_max_tokens * ATTENTION_HEADS // (self._attention_heads or ATTENTION_HEADS)
+            )
         self._coreml_runner = CoreMLRunner(
             model_path=model_path,
             cache_dir=cache_dir / self.model_name.replace("/", "--"),
@@ -289,7 +297,7 @@ class CoreMLMixin(OnnxModel[NumpyArray], ModelManagement[DenseModelDescription])
             options=options,
             max_length=(self.tokenizer.truncation or {}).get("max_length"),
             lengths=self._coreml_lengths,
-            cpu_max_tokens=self._batch_token_budget(),
+            cpu_max_tokens=cpu_max_tokens,
             # releases the CPU session's memory after each call, as without CoreML
             cpu_run=super()._run_model_with_shrinkage,
         )
