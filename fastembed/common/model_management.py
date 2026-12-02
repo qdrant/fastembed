@@ -620,7 +620,9 @@ class ModelManagement(Generic[T]):
         return model_dir
 
     @classmethod
-    def download_model(cls, model: T, cache_dir: str, retries: int = 3, **kwargs: Any) -> Path:
+    def download_model(
+        cls, model: T, cache_dir: str, retries: int = 3, optional: bool = False, **kwargs: Any
+    ) -> Path:
         """
         Downloads a model from HuggingFace Hub or Google Cloud Storage.
 
@@ -640,6 +642,10 @@ class ModelManagement(Generic[T]):
                 ```
             cache_dir (str): The path to the cache directory.
             retries: (int): The number of times to retry (including the first attempt)
+            optional (bool): Whether the caller can do without the model, e.g. the CoreML version
+                of one. A model that isn't cached is then downloaded from HuggingFace once, with
+                no other sources and no error logs, and a failure raises a ValueError for the
+                caller to report.
 
         Returns:
             Path: The path to the downloaded model directory.
@@ -687,6 +693,24 @@ class ModelManagement(Generic[T]):
                 pass
             finally:
                 enable_progress_bars()
+
+        if optional:
+            if local_files_only or not hf_source:
+                raise ValueError(f"Could not find {hf_source or model.model} in {cache_dir}")
+            try:
+                model_dir = Path(
+                    cls.download_files_from_huggingface(
+                        hf_source,
+                        cache_dir=cache_dir,
+                        extra_patterns=extra_patterns,
+                        **({**kwargs, "force_download": True} if force_download else kwargs),
+                    )
+                )
+            except _HF_DOWNLOAD_ERRORS as error:
+                raise ValueError(f"Could not download {hf_source}: {error}") from error
+            finally:
+                enable_progress_bars()
+            return cls._link_onnx_external_data(model, model_dir)
 
         sleep = 3.0
         while retries > 0:

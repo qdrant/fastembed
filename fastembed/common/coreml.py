@@ -246,7 +246,7 @@ class CoreMLMixin(OnnxModel[NumpyArray], ModelManagement[DenseModelDescription])
         )
         try:
             self._coreml_dir = self.download_model(
-                export, str(self.cache_dir), local_files_only=self._local_files_only
+                export, str(self.cache_dir), optional=True, local_files_only=self._local_files_only
             )
         except (OSError, ValueError) as error:
             # the model itself is there, so run it rather than fail, e.g. offline
