@@ -289,7 +289,7 @@ class CoreMLMixin(OnnxModel[NumpyArray], ModelManagement[DenseModelDescription])
             options=options,
             max_length=(self.tokenizer.truncation or {}).get("max_length"),
             lengths=self._coreml_lengths,
-            cpu_max_tokens=super()._batch_token_budget(),
+            cpu_max_tokens=self._batch_token_budget(),
             # releases the CPU session's memory after each call, as without CoreML
             cpu_run=super()._run_model_with_shrinkage,
         )
@@ -311,8 +311,9 @@ class CoreMLMixin(OnnxModel[NumpyArray], ModelManagement[DenseModelDescription])
             return self._coreml_runner.run(onnx_input, output_names)
         return super()._run_model_with_shrinkage(output_names, onnx_input)
 
-    def _batch_token_budget(self) -> int | None:
-        # CoreML pads batches to fixed shapes, smaller batches would only waste them
-        if self._coreml_dir is not None and self._max_batch_tokens is None:
-            return None
-        return super()._batch_token_budget()
+    def _unbudgeted_length(self) -> int:
+        # CoreML pads batches to fixed shapes, smaller batches would only waste them. Longer texts
+        # run on the CPU and keep its budget: a batch holds every text's per-token output
+        if self._coreml_runner is not None and self._max_batch_tokens is None:
+            return self._coreml_runner.lengths[-1]
+        return super()._unbudgeted_length()
