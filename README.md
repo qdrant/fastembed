@@ -248,7 +248,7 @@ print([model["model"] for model in TextEmbedding.list_supported_models() if mode
 
 Creating the model compiles it for each token length in `coreml_lengths` and caches it, which can take a few minutes for larger models. With `lazy_load=True`, each length compiles on first use or with `warmup()`.
 
-Fewer than 4 texts at a time, such as single queries, run on the CPU, and so do texts longer than the largest length. Pick lengths that fit your dataset.
+Fewer than 4 texts at a time, such as single queries, run on the CPU, and so do texts longer than the largest length. Each length takes its own memory and disk space. Pick lengths that fit your dataset.
 
 ## Usage with Qdrant
 
