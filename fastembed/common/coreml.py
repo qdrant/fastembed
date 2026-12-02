@@ -312,6 +312,16 @@ class CoreMLMixin(OnnxModel[NumpyArray], ModelManagement[DenseModelDescription])
         if self._coreml_runner is not None:
             self._coreml_runner.warmup(lengths)
 
+    def _resolve_parallel(self, parallel: int | None) -> int | None:
+        if parallel is None or self._coreml_dir is None:
+            return super()._resolve_parallel(parallel)
+        warnings.warn(
+            f"parallel={parallel} is ignored with CoreML, which runs in this process: worker "
+            "processes would each compile and load the model again, to share one GPU.",
+            stacklevel=5,
+        )
+        return None
+
     def _run_model_with_shrinkage(
         self, output_names: list[str] | None, onnx_input: dict[str, Any]
     ) -> list[Any]:

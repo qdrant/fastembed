@@ -216,6 +216,10 @@ class OnnxModel(Generic[T]):
         """Batches of texts up to this many tokens hold `batch_size` texts despite the budget."""
         return 0
 
+    def _resolve_parallel(self, parallel: int | None) -> int | None:
+        """The `parallel` to embed with: as requested, or None where worker processes can't help."""
+        return parallel
+
     @cached_property
     def _attention_heads(self) -> int | None:
         """Attention heads per layer from config.json, None when the model doesn't say."""
