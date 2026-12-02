@@ -321,7 +321,7 @@ class OnnxTextEmbedding(CoreMLMixin, TextEmbeddingBase, OnnxTextModel[NumpyArray
             cache_dir=str(self.cache_dir),
             documents=documents,
             batch_size=batch_size,
-            parallel=self._coreml_parallel(parallel),
+            parallel=parallel,
             providers=self.providers,
             cuda=self.cuda,
             device_ids=self.device_ids,
