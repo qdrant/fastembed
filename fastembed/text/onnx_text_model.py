@@ -8,7 +8,6 @@ import numpy as np
 from numpy.typing import NDArray
 from tokenizers import Encoding, Tokenizer
 
-from fastembed.common.coreml import requests_coreml
 from fastembed.common.onnx_model import EmbeddingWorker, OnnxModel, OnnxOutputContext, T
 from fastembed.common.preprocessor_utils import load_tokenizer
 from fastembed.common.types import Device, NumpyArray, OnnxProvider
@@ -153,8 +152,7 @@ class OnnxTextModel(OnnxModel[T]):
         if isinstance(documents, list) and len(documents) < batch_size:
             is_small = True
 
-        # CoreML shares one GPU, so workers don't run faster but compile and load it again each
-        if parallel is None or is_small or requests_coreml(providers):
+        if parallel is None or is_small:
             if not hasattr(self, "model") or self.model is None:
                 self.load_onnx_model()
             yield from restore_order(

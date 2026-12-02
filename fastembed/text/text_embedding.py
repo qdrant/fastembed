@@ -212,6 +212,7 @@ class TextEmbedding(TextEmbeddingBase):
                 If > 1, data-parallel encoding will be used, recommended for offline encoding of large datasets.
                 If 0, use all available cores.
                 If None, don't use data-parallel processing, use default onnxruntime threading instead.
+                Ignored with CoreML, which runs in this process.
 
         Returns:
             List of embeddings, one per document

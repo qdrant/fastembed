@@ -311,6 +311,7 @@ class OnnxTextEmbedding(CoreMLMixin, TextEmbeddingBase, OnnxTextModel[NumpyArray
                 If > 1, data-parallel encoding will be used, recommended for offline encoding of large datasets.
                 If 0, use all available cores.
                 If None, don't use data-parallel processing, use default onnxruntime threading instead.
+                Ignored with CoreML, which runs in this process.
 
         Returns:
             List of embeddings, one per document
@@ -320,7 +321,7 @@ class OnnxTextEmbedding(CoreMLMixin, TextEmbeddingBase, OnnxTextModel[NumpyArray
             cache_dir=str(self.cache_dir),
             documents=documents,
             batch_size=batch_size,
-            parallel=parallel,
+            parallel=self._coreml_parallel(parallel),
             providers=self.providers,
             cuda=self.cuda,
             device_ids=self.device_ids,
