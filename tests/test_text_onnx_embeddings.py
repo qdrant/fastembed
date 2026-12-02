@@ -417,6 +417,21 @@ def test_batch_embedding(model_cache, n_dims: int, model_name: str) -> None:
         assert embeddings.shape == (len(docs), n_dims)
 
 
+def test_real_cpu_onnx_concurrent_embeddings_match_serial() -> None:
+    docs = [f"Example {i}: " + "embedding inference " * (1 + i % 17) for i in range(64)]
+
+    model = TextEmbedding(
+        model_name="BAAI/bge-small-en-v1.5",
+        providers=["CPUExecutionProvider"],
+        threads=1,
+    )
+
+    expected = np.stack(list(model.embed(docs, batch_size=8)))
+    actual = np.stack(list(model.embed(docs, batch_size=8, inference_workers=4)))
+
+    np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-6)
+
+
 @pytest.mark.parametrize("n_dims,model_name", [(384, "BAAI/bge-small-en-v1.5")])
 def test_parallel_processing(model_cache, n_dims: int, model_name: str) -> None:
     with model_cache(model_name) as model:

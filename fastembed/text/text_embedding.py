@@ -206,6 +206,10 @@ class TextEmbedding(TextEmbeddingBase):
                 If > 1, data-parallel encoding will be used, recommended for offline encoding of large datasets.
                 If 0, use all available cores.
                 If None, don't use data-parallel processing, use default onnxruntime threading instead.
+            inference_workers (via **kwargs):
+                Concurrent inference batches for CPU-only ONNX text sessions.
+                Defaults to 1, preserving serial execution. Not compatible with parallel.
+                Throughput depends on document lengths, batch sizes, and ONNX Runtime threading.
 
         Returns:
             List of embeddings, one per document
