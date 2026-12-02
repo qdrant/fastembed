@@ -247,7 +247,7 @@ embedding_model.warmup()  # optional, compiles all lengths upfront
 print([model["model"] for model in TextEmbedding.list_supported_models() if model["coreml"]])
 ```
 
-The model is compiled once for each token length in `coreml_lengths` and cached. That can take a few minutes for larger models. Texts are padded to the next length, and longer texts run on the CPU. More lengths take more memory and disk but pad less, so they can be faster. Pick lengths that fit your dataset.
+The model is compiled for each token length in `coreml_lengths` and cached, which can take a few minutes for larger models. The default cache is in a temporary folder that macOS clears, so set `cache_dir` or `FASTEMBED_CACHE_PATH` to avoid compiling again. Texts are padded to the next length, and longer texts run on the CPU. More lengths take more memory and disk but pad less, so they can be faster. Pick lengths that fit your dataset.
 
 ## Usage with Qdrant
 
