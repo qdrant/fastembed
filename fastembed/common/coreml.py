@@ -19,7 +19,9 @@ from fastembed.common.types import NumpyArray, OnnxProvider
 
 COREML_PROVIDER = "CoreMLExecutionProvider"
 COREML_ROWS = 16
-COREML_LENGTHS = (64, 128, 256, 384, 512)
+# each length is its own compiled model with another copy of the weights. Without 128 and 384,
+# bge-base took 28% less memory, ran as fast on short texts and 6% slower on mixed lengths
+COREML_LENGTHS = (64, 256, 512)
 # smaller batches, e.g. single queries, are faster on the CPU than padded to 16 rows
 COREML_MIN_ROWS = 4
 DEFAULT_COREML_OPTIONS = {"ModelFormat": "MLProgram", "MLComputeUnits": "CPUAndGPU"}
@@ -49,7 +51,6 @@ class CoreMLRunner:
         cpu_max_tokens: int | None = None,
         cpu_run: Callable[[list[str] | None, dict[str, NumpyArray]], list[NumpyArray]]
         | None = None,
-        name: str | None = None,
     ):
         sizes = sorted(set(lengths or COREML_LENGTHS))
         if not all(isinstance(size, int) and size > 0 for size in sizes):
@@ -59,7 +60,6 @@ class CoreMLRunner:
             sizes = [size for size in sizes if size < max_length] + [max_length]
         self.lengths = tuple(sizes)
         self.model_path = str(model_path)
-        self.name = name or self.model_path  # for logs
         self.cache_dir = Path(cache_dir)
         self.cpu_run = cpu_run or cpu_session.run
         self.cpu_max_tokens = cpu_max_tokens
@@ -91,7 +91,9 @@ class CoreMLRunner:
             return create(self.options)
         try:
             if not cache.exists():
-                logger.info(f"Compiling {self.name} for CoreML at {length} tokens into {cache}")
+                logger.info(
+                    f"Compiling {self.model_path} for CoreML at {length} tokens into {cache}"
+                )
             return create({**self.options, "ModelCacheDirectory": str(cache)})
         finally:
             os.close(lock)
@@ -115,7 +117,7 @@ class CoreMLRunner:
             self._cache_writable = False
             logger.warning(
                 f"Could not write the CoreML cache in {self.cache_dir}: {error}. CoreML compiles "
-                f"{self.name} again in every process, which can take minutes. Pass a "
+                f"{self.model_path} again in every process, which can take minutes. Pass a "
                 "writable cache_dir, or a writable ModelCacheDirectory in the "
                 f"{COREML_PROVIDER} options."
             )
@@ -136,11 +138,8 @@ class CoreMLRunner:
         if unknown := [length for length in lengths if length not in self.lengths]:
             raise ValueError(f"{unknown} aren't among the CoreML lengths {self.lengths}")
         pending = [length for length in dict.fromkeys(lengths) if length not in self.sessions]
-        start = time.perf_counter()
         for number, length in enumerate(pending, 1):
-            logger.info(
-                f"Loading {self.name} for CoreML at {length} tokens ({number} of {len(pending)})"
-            )
+            start = time.perf_counter()
             feed = {
                 model_input.name: np.full(
                     (COREML_ROWS, length),
@@ -150,8 +149,10 @@ class CoreMLRunner:
                 for model_input in self.inputs
             }
             self.session(length).run(None, feed)
-        if pending:
-            logger.info(f"Loaded {self.name} for CoreML in {time.perf_counter() - start:.0f} s")
+            logger.info(
+                f"Loaded CoreML length {length} in {time.perf_counter() - start:.1f} s, "
+                f"{len(pending) - number} left"
+            )
 
     def run(
         self, onnx_input: dict[str, NumpyArray], output_names: list[str] | None = None
@@ -291,7 +292,6 @@ class CoreMLMixin(OnnxModel[NumpyArray], ModelManagement[DenseModelDescription])
             cpu_max_tokens=super()._batch_token_budget(),
             # releases the CPU session's memory after each call, as without CoreML
             cpu_run=super()._run_model_with_shrinkage,
-            name=self.model_name,
         )
         if not self.lazy_load:
             # ready once the constructor returns, as without CoreML, otherwise lengths load on
