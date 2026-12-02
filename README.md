@@ -239,16 +239,16 @@ from fastembed import TextEmbedding
 embedding_model = TextEmbedding(
     "BAAI/bge-small-en-v1.5",
     providers=["CoreMLExecutionProvider"],
-    coreml_lengths=(128, 512),  # defaults to (64, 128, 256, 384, 512)
+    coreml_lengths=(64, 128, 256, 384, 512),  # defaults to (64, 256, 512)
 )
 
 # the models that support CoreML
 print([model["model"] for model in TextEmbedding.list_supported_models() if model["coreml"]])
 ```
 
-Creating the model compiles it for each token length in `coreml_lengths` and caches it, which can take a few minutes for larger models. With `lazy_load=True`, each length compiles on first use or with `warmup()`. The default cache is in a temporary folder that macOS clears, so set `cache_dir` or `FASTEMBED_CACHE_PATH` to avoid compiling again.
+Creating the model compiles it for each token length in `coreml_lengths` and caches it, which can take a few minutes for larger models. With `lazy_load=True`, each length compiles on first use or with `warmup()`.
 
-Texts are padded to the next length, and longer texts run on the CPU. More lengths take more memory and disk but pad less, so they can be faster. Pick lengths that fit your dataset.
+Fewer than 4 texts at a time, such as single queries, run on the CPU, and so do texts longer than the largest length. Pick lengths that fit your dataset.
 
 ## Usage with Qdrant
 
