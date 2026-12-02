@@ -186,8 +186,8 @@ class Bm25(SparseTextEmbeddingBase):
             self.stemmer = SnowballStemmer(language)
 
         self.tokenizer = SimpleTokenizer
-        # words repeat across documents: remember what each token stems to and each stem's id
-        self._cached_stem = lru_cache(maxsize=TOKEN_CACHE_SIZE)(self._stem_token)
+        # Cache stemming and token IDs, but apply the current filters each time.
+        self._cached_stem = lru_cache(maxsize=TOKEN_CACHE_SIZE)(self._stem_word)
         self._cached_token_id = lru_cache(maxsize=TOKEN_CACHE_SIZE)(self.compute_token_id)
 
     @classmethod
@@ -295,23 +295,19 @@ class Bm25(SparseTextEmbeddingBase):
     def _stem(self, tokens: list[str]) -> list[str]:
         # overlong tokens stay out of the cache, which caps entries, not their size
         max_length = self.token_max_length
-        return [
-            stemmed
-            for token in tokens
-            if len(token) <= max_length and (stemmed := self._cached_stem(token))
-        ]
+        stemmed_tokens = []
+        for token in tokens:
+            if len(token) > max_length or token in self.punctuation:
+                continue
+            lower_token = token.lower()
+            if lower_token in self.stopwords:
+                continue
+            if stemmed_token := self._cached_stem(lower_token):
+                stemmed_tokens.append(stemmed_token)
+        return stemmed_tokens
 
-    def _stem_token(self, token: str) -> str:
-        """The stemmed token, or "" for a token that doesn't count."""
-        lower_token = token.lower()
-
-        if token in self.punctuation:
-            return ""
-
-        if lower_token in self.stopwords:
-            return ""
-
-        return self.stemmer.stem_word(lower_token) if self.stemmer is not None else lower_token
+    def _stem_word(self, word: str) -> str:
+        return self.stemmer.stem_word(word) if self.stemmer is not None else word
 
     def raw_embed(
         self,
