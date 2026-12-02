@@ -642,10 +642,10 @@ class ModelManagement(Generic[T]):
                 ```
             cache_dir (str): The path to the cache directory.
             retries: (int): The number of times to retry (including the first attempt)
-            optional (bool): Whether the caller can do without the model, e.g. the CoreML version
-                of one. A model that isn't cached is then downloaded from HuggingFace once, with
-                no other sources and no error logs, and a failure raises a ValueError for the
-                caller to report.
+            optional (bool): Whether the caller can do without the model, e.g. the
+                CoreML-compatible copy of one. A model that isn't cached is then downloaded
+                from HuggingFace once, with no other sources and no error logs, and a failure
+                raises a ValueError for the caller to report.
 
         Returns:
             Path: The path to the downloaded model directory.

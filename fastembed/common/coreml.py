@@ -251,7 +251,7 @@ class CoreMLMixin(OnnxModel[NumpyArray], ModelManagement[DenseModelDescription])
         except (OSError, ValueError) as error:
             # the model itself is there, so run it rather than fail, e.g. offline
             warnings.warn(
-                f"Could not download {coreml.sources.hf}, the CoreML version of "
+                f"Could not download {coreml.sources.hf}, the CoreML-compatible copy of "
                 f"{self.model_name}, so the model runs on the CPU. To use CoreML, load it once "
                 "while huggingface.co (or an `HF_ENDPOINT` mirror) is reachable, without "
                 f"`local_files_only=True` or `HF_HUB_OFFLINE=1`. The error: {error}",
