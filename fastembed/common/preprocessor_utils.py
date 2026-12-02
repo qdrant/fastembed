@@ -2,9 +2,9 @@ import json
 import sys
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
-from tokenizers import AddedToken, Tokenizer
+from tokenizers import AddedToken, CompiledTokenizer, Padding, Tokenizer, Truncation
 
 from fastembed.image.transform.operators import Compose
 
@@ -37,8 +37,8 @@ def _valid_context(value: Any) -> int | None:
     """Return `value` if it can be used as a truncation limit, `None` otherwise.
 
     Config files do not always carry a real limit: transformers writes `model_max_length` as
-    1e30 when the value is unknown, and some repos ship a 0 or a null. `enable_truncation`
-    raises an `OverflowError` on the former and silently produces empty encodings on the
+    1e30 when the value is unknown, and some repos ship a 0 or a null. `Truncation` raises an
+    `OverflowError` on the former and silently produces empty encodings on the
     latter, so both are rejected here rather than passed through.
     """
     if isinstance(value, bool) or not isinstance(value, int):
@@ -72,7 +72,24 @@ def _resolve_max_context(tokenizer_config: dict[str, Any], model_dir: Path) -> i
     return min(candidates)
 
 
-def load_tokenizer(model_dir: Path) -> tuple[Tokenizer, dict[str, int]]:
+def _side(value: Any, default: Literal["left", "right"]) -> Literal["left", "right"]:
+    """A truncation or padding direction from a config file, or `default` when it has none."""
+    if value == "left":
+        return "left"
+    if value == "right":
+        return "right"
+    return default
+
+
+def load_tokenizer(model_dir: Path) -> Tokenizer:
+    """Load a model's tokenizer with fastembed's truncation and padding.
+
+    Returns the editable tokenizer. Callers adjust it further if they need to, then `compile()`
+    it once into the tokenizer that encodes, and read the special token ids from that with
+    `special_token_ids`. Compiling is the costly part of loading, about 35 ms for a 30k
+    vocabulary and 430 ms for a 250k one, so it happens here only when the pad id has to be
+    looked up in the vocabulary.
+    """
     tokenizer_path = model_dir / "tokenizer.json"
     if not tokenizer_path.exists():
         raise ValueError(f"Could not find tokenizer.json in {model_dir}")
@@ -96,12 +113,16 @@ def load_tokenizer(model_dir: Path) -> tuple[Tokenizer, dict[str, int]]:
     tokens_map = load_special_tokens(model_dir)
 
     tokenizer = Tokenizer.from_file(str(tokenizer_path))
-    # enable_truncation resets the direction to right unless it is passed. The direction is
-    # resolved as in transformers: tokenizer_config.json, then tokenizer.json, then right.
-    truncation = tokenizer.truncation or {}
-    tokenizer.enable_truncation(
-        max_length=max_context,
-        direction=tokenizer_config.get("truncation_side") or truncation.get("direction", "right"),
+    # The truncation strategy is reset to longest_first. The direction is resolved as in
+    # transformers: tokenizer_config.json, then tokenizer.json, then right.
+    serialized_truncation = tokenizer.truncation
+    tokenizer.truncation = Truncation(
+        max_context,
+        strategy="longest_first",
+        direction=_side(
+            tokenizer_config.get("truncation_side"),
+            serialized_truncation.direction if serialized_truncation else "right",
+        ),
     )
 
     # Registered before the padding is resolved: the map may name a pad token that
@@ -118,8 +139,8 @@ def load_tokenizer(model_dir: Path) -> tuple[Tokenizer, dict[str, int]]:
     # the serialized settings. The direction follows transformers: `padding_side` from
     # tokenizer_config.json wins over the serialized direction, since some models pad on the left
     # and set it only in the config.
-    padding = tokenizer.padding or {}
-    pad_token = padding.get("pad_token") or tokenizer_config.get("pad_token")
+    padding = tokenizer.padding
+    pad_token = (padding.pad_token if padding else None) or tokenizer_config.get("pad_token")
     if isinstance(pad_token, dict):
         pad_token = pad_token.get("content")
     if pad_token is None:
@@ -127,28 +148,39 @@ def load_tokenizer(model_dir: Path) -> tuple[Tokenizer, dict[str, int]]:
 
     # The vocabulary is the last resort, not a hardcoded 0: that silently disagrees with
     # `pad_token` for every model whose pad token is not the first entry.
-    pad_id = padding.get("pad_id", config.get("pad_token_id"))
+    pad_id = padding.pad_id if padding else config.get("pad_token_id")
     if pad_id is None:
-        pad_id = tokenizer.token_to_id(pad_token)
+        # Only a compiled tokenizer looks up ids, and added tokens get theirs when it compiles.
+        # The padding set next needs another compile, by the caller, so a model that gets here
+        # compiles twice.
+        pad_id = tokenizer.compile().token_to_id(pad_token)
     if pad_id is None:
         raise ValueError(f"Could not resolve an id for the pad token {pad_token!r} in {model_dir}")
 
-    tokenizer.enable_padding(
-        direction=tokenizer_config.get("padding_side") or padding.get("direction", "right"),
+    tokenizer.padding = Padding(
+        direction=_side(
+            tokenizer_config.get("padding_side"), padding.direction if padding else "right"
+        ),
         pad_id=pad_id,
-        pad_type_id=padding.get("pad_type_id", 0),
+        pad_type_id=padding.pad_type_id if padding else 0,
         pad_token=pad_token,
-        pad_to_multiple_of=padding.get("pad_to_multiple_of"),
         length=None,
+        pad_to_multiple_of=padding.pad_to_multiple_of if padding else None,
     )
 
-    special_token_to_id = {
+    return tokenizer
+
+
+def special_token_ids(tokenizer: CompiledTokenizer) -> dict[str, int]:
+    """The id of every special token, including those `load_tokenizer` added from the map.
+
+    Read from the compiled tokenizer, because added tokens get their ids when it compiles.
+    """
+    return {
         token.content: token_id
-        for token_id, token in tokenizer.get_added_tokens_decoder().items()
+        for token_id, token in tokenizer.added_tokens.items()
         if token.special
     }
-
-    return tokenizer, special_token_to_id
 
 
 def load_preprocessor(model_dir: Path) -> Compose:

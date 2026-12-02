@@ -5,7 +5,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 from py_rust_stemmers import SnowballStemmer
-from tokenizers import Tokenizer
+from tokenizers import CompiledTokenizer
 
 from fastembed.common import OnnxProvider
 from fastembed.common.model_description import ModelSource, SparseModelDescription
@@ -126,7 +126,7 @@ class MiniCOIL(SparseTextEmbeddingBase, OnnxTextModel[SparseEmbedding]):
         self.avg_len = avg_len
 
         # Initialize class attributes
-        self.tokenizer: Tokenizer | None = None
+        self.tokenizer: CompiledTokenizer | None = None
         self.invert_vocab: dict[int, str] = {}
         self.special_tokens: set[str] = set()
         self.special_tokens_ids: set[int] = set()

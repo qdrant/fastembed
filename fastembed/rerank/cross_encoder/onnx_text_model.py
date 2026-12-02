@@ -57,7 +57,7 @@ class OnnxCrossEncoderModel(OnnxModel[float]):
         assert self.tokenizer is not None
 
     def _load_tokenizer(self, model_dir: Path) -> None:
-        self.tokenizer, _ = load_tokenizer(model_dir=model_dir)
+        self.tokenizer = load_tokenizer(model_dir=model_dir).compile()
 
     def _ensure_tokenizer(self) -> None:
         """Load the tokenizer if it has not been loaded yet, leaving the onnx model alone.

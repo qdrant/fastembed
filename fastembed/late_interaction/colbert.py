@@ -4,12 +4,12 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from tokenizers import Encoding, Tokenizer
+from tokenizers import Encoding, Padding, Truncation
 
 from fastembed.common import OnnxProvider
 from fastembed.common.model_description import DenseModelDescription, ModelSource
 from fastembed.common.onnx_model import OnnxOutputContext
-from fastembed.common.preprocessor_utils import load_tokenizer
+from fastembed.common.preprocessor_utils import load_tokenizer, special_token_ids
 from fastembed.common.types import Device, NumpyArray
 from fastembed.common.utils import define_cache_dir, iter_batch, normalize
 from fastembed.late_interaction.late_interaction_embedding_base import (
@@ -93,9 +93,11 @@ class Colbert(LateInteractionTextEmbeddingBase, OnnxTextModel[NumpyArray]):
         )
 
     def _tokenize_query(self, query: str) -> list[Encoding]:
-        assert self.query_tokenizer is not None
-        encoded = self.query_tokenizer.encode_batch([query])
-        return encoded
+        return self._encode_queries([query])
+
+    def _encode_queries(self, queries: list[str]) -> list[Encoding]:
+        assert self.tokenizer is not None and self.query_padding is not None
+        return self.tokenizer.encode_batch(queries, padding=self.query_padding)
 
     def _tokenize_documents(self, documents: list[str]) -> list[Encoding]:
         encoded = self.tokenizer.encode_batch(documents)  # type: ignore[union-attr]
@@ -112,10 +114,10 @@ class Colbert(LateInteractionTextEmbeddingBase, OnnxTextModel[NumpyArray]):
         self._ensure_tokenizer()
         token_num = 0
         texts = [texts] if isinstance(texts, str) else texts
-        tokenizer = self.tokenizer if is_doc else self.query_tokenizer
-        assert tokenizer is not None
+        assert self.tokenizer is not None
         for batch in iter_batch(texts, batch_size):
-            for tokens in tokenizer.encode_batch(batch):
+            encoded = self.tokenizer.encode_batch(batch) if is_doc else self._encode_queries(batch)
+            for tokens in encoded:
                 if is_doc:
                     token_num += sum(tokens.attention_mask)
                 else:
@@ -208,7 +210,9 @@ class Colbert(LateInteractionTextEmbeddingBase, OnnxTextModel[NumpyArray]):
         self.pad_token_id: int | None = None
         self.skip_list: set[int] = set()
 
-        self.query_tokenizer: Tokenizer | None = None
+        # Queries are padded with the mask token. The padding is passed when they are encoded,
+        # so the one compiled tokenizer serves documents and queries.
+        self.query_padding: Padding | None = None
 
         if not self.lazy_load:
             self.load_onnx_model()
@@ -226,40 +230,42 @@ class Colbert(LateInteractionTextEmbeddingBase, OnnxTextModel[NumpyArray]):
         )
 
     def _load_tokenizer(self, model_dir: Path) -> None:
-        """Load the document and the query tokenizers, and apply colbert's own configuration.
+        """Load the tokenizer, apply colbert's own configuration and set up the query padding.
 
-        Both tokenizers are always (re)loaded from disk here, so the truncation length is
-        derived from the on-disk value and never decremented twice. Both preserve the
-        truncation direction resolved by `load_tokenizer`.
+        The tokenizer is always (re)loaded from disk here, so the truncation length is derived
+        from the on-disk value and never decremented twice, and it keeps the truncation direction
+        resolved by `load_tokenizer`. Queries share it, with their own padding.
         """
-        tokenizer, special_token_to_id = load_tokenizer(model_dir=model_dir)
-        query_tokenizer, _ = load_tokenizer(model_dir=model_dir)
+        tokenizer = load_tokenizer(model_dir=model_dir)
 
-        # load_tokenizer always enables both
+        # load_tokenizer always sets both
         assert tokenizer.padding is not None and tokenizer.truncation is not None
+        pad_token_id = tokenizer.padding.pad_id
+        # ensure not to overflow after adding document-marker
+        truncation = tokenizer.truncation
+        tokenizer.truncation = Truncation(
+            truncation.max_length - self.RESERVED_MARKER_TOKENS,
+            strategy=truncation.strategy,
+            direction=truncation.direction,
+        )
+        compiled = tokenizer.compile()
+        special_token_to_id = special_token_ids(compiled)
         mask_token_id = special_token_to_id[self.MASK_TOKEN]
-        pad_token_id = tokenizer.padding["pad_id"]
         skip_list = {
-            tokenizer.encode(symbol, add_special_tokens=False).ids[0]
+            compiled.encode(symbol, add_special_tokens=False).ids[0]
             for symbol in string.punctuation
         }
-        # ensure not to overflow after adding document-marker
-        max_length = tokenizer.truncation["max_length"] - self.RESERVED_MARKER_TOKENS
-        truncation_direction = tokenizer.truncation["direction"]
-        tokenizer.enable_truncation(max_length=max_length, direction=truncation_direction)
-        query_tokenizer.enable_truncation(max_length=max_length, direction=truncation_direction)
-        query_tokenizer.enable_padding(
+
+        self.query_padding = Padding(
             pad_token=self.MASK_TOKEN,
             pad_id=mask_token_id,
             length=self.MIN_QUERY_LENGTH,
         )
-
-        self.query_tokenizer = query_tokenizer
         self.special_token_to_id = special_token_to_id
         self.mask_token_id = mask_token_id
         self.pad_token_id = pad_token_id
         self.skip_list = skip_list
-        self.tokenizer = tokenizer
+        self.tokenizer = compiled
 
     def embed(
         self,

@@ -1,7 +1,10 @@
 from pathlib import Path
 from typing import Any
 
+from tokenizers import Padding
+
 from fastembed.common.model_description import DenseModelDescription, ModelSource
+from fastembed.common.preprocessor_utils import load_tokenizer, special_token_ids
 from fastembed.text.onnx_embedding import OnnxTextEmbedding, OnnxTextEmbeddingWorker
 
 supported_siglip_models: list[DenseModelDescription] = [
@@ -43,18 +46,20 @@ class SiglipOnnxTextEmbedding(OnnxTextEmbedding):
         return supported_siglip_models
 
     def _load_tokenizer(self, model_dir: Path) -> None:
-        super()._load_tokenizer(model_dir=model_dir)
-        assert self.tokenizer is not None
-        truncation = self.tokenizer.truncation
-        padding = self.tokenizer.padding
-        if truncation and padding and padding.get("length") is None:
-            self.tokenizer.enable_padding(
-                direction=padding["direction"],
-                pad_id=padding["pad_id"],
-                pad_type_id=padding["pad_type_id"],
-                pad_token=padding["pad_token"],
-                length=truncation["max_length"],
+        # Pads every text to the truncation length: siglip pools the last position.
+        tokenizer = load_tokenizer(model_dir=model_dir)
+        truncation = tokenizer.truncation
+        padding = tokenizer.padding
+        if truncation and padding and padding.length is None:
+            tokenizer.padding = Padding(
+                direction=padding.direction,
+                pad_id=padding.pad_id,
+                pad_type_id=padding.pad_type_id,
+                pad_token=padding.pad_token,
+                length=truncation.max_length,
             )
+        self.tokenizer = tokenizer.compile()
+        self.special_token_to_id = special_token_ids(self.tokenizer)
 
 
 class SiglipTextEmbeddingWorker(OnnxTextEmbeddingWorker):
