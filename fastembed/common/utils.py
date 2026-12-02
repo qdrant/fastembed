@@ -100,6 +100,7 @@ def iter_length_sorted_windows(
     window_batches: int = 8,
     max_batch_tokens: int | None = None,
     attention_heads: int | None = None,
+    unbudgeted_length: int = 0,
 ) -> Iterable[list[tuple[list[int], list[T]]]]:
     """Batch texts of similar length together, sorting within windows of `window_batches` batches.
 
@@ -114,7 +115,8 @@ def iter_length_sorted_windows(
     budget is multiplied by `ATTENTION_HEADS` / `attention_heads`: a model with fewer heads has
     less attention per text (heads x length x length scores), so it batches more texts for the
     same attention work, which onnxruntime's CPU attention, split over texts x heads, needs to keep
-    its threads busy. A single text always makes a batch.
+    its threads busy. A single text always makes a batch. Batches whose texts have at most
+    `unbudgeted_length` tokens ignore the budget, e.g. the lengths CoreML runs, padded to 16 rows.
     """
     if batch_size < 1:
         raise ValueError(f"batch_size must be >= 1, got {batch_size}")
@@ -127,8 +129,8 @@ def iter_length_sorted_windows(
         start = 0
         while start < len(order):
             size = batch_size
-            if max_batch_tokens is not None:
-                longest = max(lengths[order[start]], 1)
+            longest = max(lengths[order[start]], 1)
+            if max_batch_tokens is not None and longest > unbudgeted_length:
                 budget = max_batch_tokens
                 if longest > ATTENTION_LENGTH:
                     budget = max_batch_tokens * ATTENTION_HEADS // heads

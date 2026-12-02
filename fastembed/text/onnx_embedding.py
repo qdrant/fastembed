@@ -1,7 +1,8 @@
 from collections.abc import Iterable, Sequence
 from typing import Any
 
-from fastembed.common.model_description import DenseModelDescription, ModelSource
+from fastembed.common.coreml import CoreMLMixin
+from fastembed.common.model_description import CoreMLModel, DenseModelDescription, ModelSource
 from fastembed.common.onnx_model import OnnxOutputContext
 from fastembed.common.types import Device, NumpyArray, OnnxProvider
 from fastembed.common.utils import define_cache_dir, first_token_pooling, normalize
@@ -23,6 +24,9 @@ supported_onnx_models: list[DenseModelDescription] = [
             _deprecated_tar_struct=True,
         ),
         model_file="model_optimized.onnx",
+        coreml=CoreMLModel(
+            sources=ModelSource(hf="BAAI/bge-base-en"), model_file="onnx/model.onnx"
+        ),
     ),
     DenseModelDescription(
         model="BAAI/bge-base-en-v1.5",
@@ -38,6 +42,9 @@ supported_onnx_models: list[DenseModelDescription] = [
             _deprecated_tar_struct=True,
         ),
         model_file="model_optimized.onnx",
+        coreml=CoreMLModel(
+            sources=ModelSource(hf="BAAI/bge-base-en-v1.5"), model_file="onnx/model.onnx"
+        ),
     ),
     DenseModelDescription(
         model="BAAI/bge-large-en-v1.5",
@@ -50,6 +57,7 @@ supported_onnx_models: list[DenseModelDescription] = [
         size_in_GB=1.20,
         sources=ModelSource(hf="Qdrant/bge-large-en-v1.5-onnx"),
         model_file="model.onnx",
+        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="BAAI/bge-small-en",
@@ -65,6 +73,9 @@ supported_onnx_models: list[DenseModelDescription] = [
             _deprecated_tar_struct=True,
         ),
         model_file="model_optimized.onnx",
+        coreml=CoreMLModel(
+            sources=ModelSource(hf="Xenova/bge-small-en"), model_file="onnx/model.onnx"
+        ),
     ),
     DenseModelDescription(
         model="BAAI/bge-small-en-v1.5",
@@ -77,6 +88,9 @@ supported_onnx_models: list[DenseModelDescription] = [
         size_in_GB=0.067,
         sources=ModelSource(hf="Qdrant/bge-small-en-v1.5-onnx-Q"),
         model_file="model_optimized.onnx",
+        coreml=CoreMLModel(
+            sources=ModelSource(hf="BAAI/bge-small-en-v1.5"), model_file="onnx/model.onnx"
+        ),
     ),
     DenseModelDescription(
         model="BAAI/bge-small-zh-v1.5",
@@ -92,6 +106,9 @@ supported_onnx_models: list[DenseModelDescription] = [
             _deprecated_tar_struct=True,
         ),
         model_file="model_optimized.onnx",
+        coreml=CoreMLModel(
+            sources=ModelSource(hf="Xenova/bge-small-zh-v1.5"), model_file="onnx/model.onnx"
+        ),
     ),
     DenseModelDescription(
         model="mixedbread-ai/mxbai-embed-large-v1",
@@ -104,6 +121,7 @@ supported_onnx_models: list[DenseModelDescription] = [
         size_in_GB=0.64,
         sources=ModelSource(hf="mixedbread-ai/mxbai-embed-large-v1"),
         model_file="onnx/model.onnx",
+        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="snowflake/snowflake-arctic-embed-xs",
@@ -116,6 +134,7 @@ supported_onnx_models: list[DenseModelDescription] = [
         size_in_GB=0.09,
         sources=ModelSource(hf="Snowflake/snowflake-arctic-embed-xs"),
         model_file="onnx/model.onnx",
+        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="snowflake/snowflake-arctic-embed-s",
@@ -128,6 +147,7 @@ supported_onnx_models: list[DenseModelDescription] = [
         size_in_GB=0.13,
         sources=ModelSource(hf="Snowflake/snowflake-arctic-embed-s"),
         model_file="onnx/model.onnx",
+        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="snowflake/snowflake-arctic-embed-m",
@@ -140,6 +160,7 @@ supported_onnx_models: list[DenseModelDescription] = [
         size_in_GB=0.43,
         sources=ModelSource(hf="Snowflake/snowflake-arctic-embed-m"),
         model_file="onnx/model.onnx",
+        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="snowflake/snowflake-arctic-embed-m-long",
@@ -164,6 +185,7 @@ supported_onnx_models: list[DenseModelDescription] = [
         size_in_GB=1.02,
         sources=ModelSource(hf="Snowflake/snowflake-arctic-embed-l"),
         model_file="onnx/model.onnx",
+        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="jinaai/jina-clip-v1",
@@ -193,7 +215,7 @@ supported_onnx_models: list[DenseModelDescription] = [
 ]
 
 
-class OnnxTextEmbedding(TextEmbeddingBase, OnnxTextModel[NumpyArray]):
+class OnnxTextEmbedding(CoreMLMixin, TextEmbeddingBase, OnnxTextModel[NumpyArray]):
     """Implementation of the Flag Embedding model."""
 
     @classmethod
@@ -266,6 +288,7 @@ class OnnxTextEmbedding(TextEmbeddingBase, OnnxTextModel[NumpyArray]):
             local_files_only=self._local_files_only,
             specific_model_path=self._specific_model_path,
         )
+        self._init_coreml(kwargs.get("coreml_lengths"))
 
         if not self.lazy_load:
             self.load_onnx_model()
@@ -288,6 +311,7 @@ class OnnxTextEmbedding(TextEmbeddingBase, OnnxTextModel[NumpyArray]):
                 If > 1, data-parallel encoding will be used, recommended for offline encoding of large datasets.
                 If 0, use all available cores.
                 If None, don't use data-parallel processing, use default onnxruntime threading instead.
+                Ignored with CoreML, which runs in this process.
 
         Returns:
             List of embeddings, one per document
@@ -333,6 +357,9 @@ class OnnxTextEmbedding(TextEmbeddingBase, OnnxTextModel[NumpyArray]):
         return normalize(processed_embeddings)
 
     def load_onnx_model(self) -> None:
+        if self._coreml_dir is not None:
+            self._load_coreml_model()
+            return
         self._load_onnx_model(
             model_dir=self._model_dir,
             model_file=self.model_description.model_file,

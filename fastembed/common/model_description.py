@@ -21,6 +21,12 @@ class ModelSource:
 
 
 @dataclass(frozen=True)
+class CoreMLModel:
+    sources: ModelSource | None = None
+    model_file: str | None = None
+
+
+@dataclass(frozen=True)
 class BaseModelDescription:
     model: str
     sources: ModelSource
@@ -35,6 +41,7 @@ class BaseModelDescription:
 class DenseModelDescription(BaseModelDescription):
     dim: int | None = None
     tasks: dict[str, Any] | None = field(default_factory=dict)
+    coreml: CoreMLModel | None = None
 
     def __post_init__(self) -> None:
         assert self.dim is not None, "dim is required for dense model description"
