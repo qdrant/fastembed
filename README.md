@@ -236,13 +236,18 @@ FastEmbed can run `TextEmbedding` models on Apple Silicon GPUs through CoreML, w
 ```python
 from fastembed import TextEmbedding
 
-embedding_model = TextEmbedding("BAAI/bge-small-en-v1.5", providers=["CoreMLExecutionProvider"])
+embedding_model = TextEmbedding(
+    "BAAI/bge-small-en-v1.5",
+    providers=["CoreMLExecutionProvider"],
+    coreml_lengths=(128, 512),  # defaults to (64, 128, 256, 384, 512)
+)
+embedding_model.warmup()  # optional, compiles all lengths upfront
 
 # the models that support CoreML
 print([model["model"] for model in TextEmbedding.list_supported_models() if model["coreml"]])
 ```
 
-The model is compiled for the GPU on first use, which can take a few minutes for larger models. It's cached, so this happens only once. `warmup()` compiles it upfront.
+The model is compiled once for each token length in `coreml_lengths` and cached. That can take a few minutes for larger models. Texts are padded to the next length, and longer texts run on the CPU. More lengths take more memory and disk but pad less, so they can be faster. Pick lengths that fit your dataset.
 
 ## Usage with Qdrant
 
