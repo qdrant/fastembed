@@ -189,10 +189,13 @@ class SparseVectorConverter:
                 normalized_embedding = self.normalize_vector(embedding_values)
 
                 for val_id, value in enumerate(normalized_embedding):
+                    # since miniCOIL IDs start with 1
                     vector[word_id * embedding_size + val_id] = value * tf
             else:
                 token_id = self.unkn_word_token_id(embedding.word, unknown_words_shift)
-                # Different OOV words can hash to the same sparse coordinate.
+                # Different OOV words can hash to the same index, and Qdrant rejects a sparse
+                # vector with repeated indices. Sum their weights: a query that has both words
+                # (weight 1.0 at the index) then scores the same as if they had not collided.
                 vector[token_id] = vector.get(token_id, 0.0) + tf
 
         return SparseEmbedding(
@@ -226,11 +229,13 @@ class SparseVectorConverter:
                 normalized_embedding = self.normalize_vector(embedding_values)
 
                 for val_id, value in enumerate(normalized_embedding):
+                    # since miniCOIL IDs start with 1
                     vector[word_id * embedding_size + val_id] = value * tf
             else:
-                token_id = self.unkn_word_token_id(embedding.word, unknown_words_shift)
-                # Different OOV words can hash to the same sparse coordinate.
-                vector[token_id] = vector.get(token_id, 0.0) + tf
+                # Colliding OOV words share one index (see `embedding_to_vector`). Keep 1.0
+                # there instead of summing: documents already sum the colliding words' weights,
+                # and a summed query weight would count them twice.
+                vector[self.unkn_word_token_id(embedding.word, unknown_words_shift)] = tf
 
         return SparseEmbedding(
             indices=np.array(list(vector), dtype=np.int32),
