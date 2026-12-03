@@ -262,9 +262,20 @@ class ModelManagement(Generic[T]):
                         if file_path.stat().st_size != meta["size"]:
                             return False
                 return True
-            except (OSError, KeyError) as e:
+            except (OSError, KeyError, TypeError) as e:
                 logger.error(f"Error verifying files: {e!s}")
                 return False
+
+        def _load_file_metadata(path: Path) -> dict[str, Any] | None:
+            try:
+                loaded = json.loads(path.read_text())
+            except (OSError, json.JSONDecodeError) as e:
+                logger.warning(f"Ignoring unreadable metadata file {path}: {e!s}")
+                return None
+            if not isinstance(loaded, dict):
+                logger.warning(f"Ignoring malformed metadata file {path}: expected JSON object")
+                return None
+            return loaded
 
         def _collect_file_metadata(
             model_dir: Path, revision: str, repo_files: list[RepoFile]
@@ -330,8 +341,10 @@ class ModelManagement(Generic[T]):
                 )
                 metadata_file = snapshot_dir / cls.METADATA_FILE
                 if metadata_file.exists():
-                    metadata = json.loads(metadata_file.read_text())
-                    if not _verify_files_from_metadata(snapshot_dir, metadata, repo_files=[]):
+                    metadata = _load_file_metadata(metadata_file)
+                    if metadata is not None and not _verify_files_from_metadata(
+                        snapshot_dir, metadata, repo_files=[]
+                    ):
                         # A size mismatch on one of this model's own files (its weights, or
                         # whatever else its description lists) means loading would later fail
                         # with a cryptic error, so the snapshot is not offered at all. A
@@ -341,6 +354,8 @@ class ModelManagement(Generic[T]):
                         model_file_corrupt = any(
                             _repo_relative_path(Path(rel_path)) in model_files
                             and (snapshot_dir / rel_path).is_file()
+                            and isinstance(meta, dict)
+                            and "size" in meta
                             and (snapshot_dir / rel_path).stat().st_size != meta["size"]
                             for rel_path, meta in metadata.items()
                         )
@@ -407,16 +422,17 @@ class ModelManagement(Generic[T]):
 
         # a forced download re-fetches every file, so show progress and re-collect the metadata
         if not kwargs.get("force_download") and snapshot_dir.exists() and metadata_file.exists():
-            metadata = json.loads(metadata_file.read_text())
-            # metadata lacking a requested file, e.g. a new model_file, can't vouch for it
-            requested_files = {f.path for f in repo_files if f.path in allow_patterns}
-            stored_files = {_repo_relative_path(Path(rel_path)) for rel_path in metadata}
-            # empty metadata lists no files, so it can't vouch for the cached ones
-            verified_metadata = (
-                bool(metadata)
-                and requested_files.issubset(stored_files)
-                and _verify_files_from_metadata(snapshot_dir, metadata, repo_files)
-            )
+            metadata = _load_file_metadata(metadata_file)
+            if metadata is not None:
+                # metadata lacking a requested file, e.g. a new model_file, can't vouch for it
+                requested_files = {f.path for f in repo_files if f.path in allow_patterns}
+                stored_files = {_repo_relative_path(Path(rel_path)) for rel_path in metadata}
+                # empty metadata lists no files, so it can't vouch for the cached ones
+                verified_metadata = (
+                    bool(metadata)
+                    and requested_files.issubset(stored_files)
+                    and _verify_files_from_metadata(snapshot_dir, metadata, repo_files)
+                )
 
         if verified_metadata:
             disable_progress_bars()
