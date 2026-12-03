@@ -169,9 +169,9 @@ def test_download_failure_only_sleeps_between_attempts(
     assert sleep.call_args_list == [call(delay) for delay in delays]
 
 
-@pytest.mark.parametrize("raw_metadata", ["{truncated", "null", "[]"])
+@pytest.mark.parametrize("raw_metadata", [b"{truncated", b"null", b"[]", b"\xff"])
 def test_corrupt_metadata_json_does_not_block_offline_or_online_loads(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raw_metadata: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raw_metadata: bytes
 ) -> None:
     cache = tmp_path / "cache"
     snapshot = cache / "models--qdrant--fake-onnx"
@@ -180,7 +180,7 @@ def test_corrupt_metadata_json_does_not_block_offline_or_online_loads(
     model_bytes = b"fake-onnx-bytes"
     model_file.write_bytes(model_bytes)
     metadata_path = snapshot / ModelManagement.METADATA_FILE
-    metadata_path.write_text(raw_metadata)
+    metadata_path.write_bytes(raw_metadata)
 
     monkeypatch.setattr(
         model_management, "snapshot_download", lambda **kwargs: str(model_file.parent)

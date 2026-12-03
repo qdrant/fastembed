@@ -268,8 +268,8 @@ class ModelManagement(Generic[T]):
 
         def _load_file_metadata(path: Path) -> dict[str, Any] | None:
             try:
-                loaded = json.loads(path.read_text())
-            except (OSError, json.JSONDecodeError) as e:
+                loaded = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
                 logger.warning(f"Ignoring unreadable metadata file {path}: {e!s}")
                 return None
             if not isinstance(loaded, dict):
@@ -300,7 +300,7 @@ class ModelManagement(Generic[T]):
             try:
                 if not model_dir.exists():
                     model_dir.mkdir(parents=True, exist_ok=True)
-                (model_dir / cls.METADATA_FILE).write_text(json.dumps(meta))
+                (model_dir / cls.METADATA_FILE).write_text(json.dumps(meta), encoding="utf-8")
             except (OSError, ValueError) as e:
                 logger.warning(f"Error saving metadata: {e!s}")
 
