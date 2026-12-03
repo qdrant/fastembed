@@ -1,9 +1,11 @@
+import json
 from pathlib import Path
 
 import numpy as np
 import pytest
 from PIL import Image
 
+from fastembed.common.preprocessor_utils import load_preprocessor
 from fastembed.image.transform.functional import normalize, resize
 from fastembed.image.transform.operators import (
     CenterCrop,
@@ -13,6 +15,72 @@ from fastembed.image.transform.operators import (
     ResizeLongestEdge,
     Transform,
 )
+
+
+@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.parametrize(
+    ("source_size", "target", "resized_size", "aligned_size"),
+    [
+        ((100, 60), 65, (65, 40), (128, 128)),
+        ((60, 100), 65, (40, 65), (128, 128)),
+        ((60, 60), 65, (65, 66), (128, 128)),
+        ((10, 6), 65, (65, 40), (128, 128)),
+        ((100, 60), 63, (63, 38), (64, 64)),
+        ((60, 100), 63, (38, 63), (64, 64)),
+        ((100, 60), 64, (64, 38), (64, 64)),
+        ((60, 100), 64, (38, 64), (64, 64)),
+        ((4096, 1), 65, (65, 1), (128, 64)),
+        ((1, 4096), 65, (1, 65), (64, 128)),
+        ((100, 60), 1, (1, 1), (64, 64)),
+    ],
+)
+def test_idefics3_resize_target_matches_reference(
+    tmp_path: Path,
+    source_size: tuple[int, int],
+    target: int,
+    resized_size: tuple[int, int],
+    aligned_size: tuple[int, int],
+    split: bool,
+) -> None:
+    """Keep the configured edge, rounding only the computed edge as Idefics3 does."""
+    width, height = source_size
+    pixels = np.random.default_rng(0).integers(0, 256, (height, width, 3), dtype=np.uint8)
+    image = Image.fromarray(pixels)
+    resample = Image.Resampling.NEAREST
+    assert ResizeLongestEdge(target, resample)([image])[0].size == resized_size
+
+    config = {
+        "image_processor_type": "Idefics3ImageProcessor",
+        "do_resize": True,
+        "size": {"longest_edge": target},
+        "max_image_size": {"longest_edge": 64},
+        "do_image_splitting": split,
+        "resample": resample,
+        "do_rescale": False,
+    }
+    (tmp_path / "preprocessor_config.json").write_text(json.dumps(config), encoding="utf-8")
+
+    processed = load_preprocessor(tmp_path)([image])
+
+    # Sizes are worked examples of transformers' Idefics3 processor, not computed
+    # through the helper under test. Pillow supplies the independent pixel reference.
+    reference = image.resize(resized_size, resample)
+    if split:
+        reference = reference.resize(aligned_size, resample)
+        columns, rows = aligned_size[0] // 64, aligned_size[1] // 64
+        frames = [
+            reference.crop((column * 64, row * 64, (column + 1) * 64, (row + 1) * 64))
+            for row in range(rows)
+            for column in range(columns)
+        ]
+        if columns * rows > 1:
+            frames.append(reference.resize((64, 64), resample))
+    else:
+        frames = [reference.resize((64, 64), resample)]
+
+    assert len(processed[0]) == len(frames)
+    for actual, expected in zip(processed[0], frames, strict=True):
+        np.testing.assert_array_equal(actual, np.asarray(expected).transpose(2, 0, 1))
 
 
 def test_center_crop_odd_padding_keeps_batch_shape_and_pixels() -> None:
