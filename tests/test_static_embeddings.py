@@ -145,6 +145,20 @@ def test_load_safetensors(tmp_path, mmap: bool) -> None:
 
 
 @pytest.mark.parametrize("mmap", [True, False])
+@pytest.mark.parametrize("bits", [16, 32, 64])
+def test_load_unsigned_mapping(tmp_path, mmap: bool, bits: int) -> None:
+    path = tmp_path / "model.safetensors"
+    dtype = np.dtype(f"<u{bits // 8}")
+    values = np.array([0, 1, np.iinfo(dtype).max], dtype=dtype)
+    _write_safetensors(path, {"mapping": (f"U{bits}", [3], values.tobytes())})
+
+    mapping = load_safetensors(path, mmap=mmap)["mapping"]
+
+    assert mapping.dtype == dtype
+    np.testing.assert_array_equal(mapping, values)
+
+
+@pytest.mark.parametrize("mmap", [True, False])
 def test_load_safetensors_empty(tmp_path, mmap: bool) -> None:
     path = tmp_path / "model.safetensors"
     _write_safetensors(
