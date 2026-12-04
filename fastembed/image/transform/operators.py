@@ -528,7 +528,10 @@ class Compose:
 
     @staticmethod
     def _get_normalize(transforms: list[Transform], config: dict[str, Any]) -> None:
-        if config.get("do_normalize", False):
+        do_normalize = config.get("do_normalize")
+        if do_normalize is False:
+            return
+        if do_normalize:
             transforms.append(Normalize(mean=config["image_mean"], std=config["image_std"]))
         elif "mean" in config and "std" in config:
             transforms.append(Normalize(mean=config["mean"], std=config["std"]))
