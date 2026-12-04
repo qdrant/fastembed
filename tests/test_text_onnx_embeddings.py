@@ -511,3 +511,16 @@ def test_mixed_length_batch_with_fixed_padding(model_cache, model_name: str, dim
 
         embeddings = np.stack(list(model.embed(["hello world", "retrieval " * 200])), axis=0)
         assert embeddings.shape == (2, dim)
+
+
+def test_lowercases_text_for_bge_small_zh(model_cache) -> None:
+    # its tokenizer doesn't lowercase and its vocabulary has no uppercase latin letters, so
+    # "Apple" used to become [UNK]. sentence-transformers lowercases (`do_lower_case`)
+    model_name = "BAAI/bge-small-zh-v1.5"
+    with model_cache(model_name) as model:
+        mixed_case, lower_case = list(model.embed(["Apple iPhone 售价", "apple iphone 售价"]))
+        # BAAI/bge-small-zh-v1.5 in sentence-transformers
+        canonical_vector = np.array([-0.00379998, 0.04094673, 0.0439145, 0.03307618, -0.03430465])
+        assert np.allclose(mixed_case[: canonical_vector.shape[0]], canonical_vector, atol=1e-3)
+        assert np.allclose(mixed_case, lower_case, atol=1e-6)
+        assert model.token_count("Apple iPhone") == model.token_count("apple iphone")
