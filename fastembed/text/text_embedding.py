@@ -202,7 +202,7 @@ class TextEmbedding(TextEmbeddingBase):
         **kwargs: Any,
     ) -> Iterable[NumpyArray]:
         """
-        Encode a list of documents into list of embeddings.
+        Encode input documents as dense embeddings.
         We use mean pooling with attention so that the model can handle variable-length inputs.
 
         Args:
@@ -215,7 +215,7 @@ class TextEmbedding(TextEmbeddingBase):
                 Ignored with CoreML, which runs in this process.
 
         Returns:
-            List of embeddings, one per document
+            An iterable yielding one embedding per document.
         """
         yield from self.model.embed(documents, batch_size, parallel, **kwargs)
 
