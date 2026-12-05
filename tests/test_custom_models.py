@@ -1,8 +1,13 @@
 import itertools
 import os
+from pathlib import Path
+from shutil import copyfile
 
 import numpy as np
 import pytest
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
+from tokenizers.pre_tokenizers import Whitespace
 
 from fastembed.common.model_description import (
     BaseModelDescription,
@@ -28,6 +33,56 @@ def restore_custom_models_fixture():
     CustomTextEmbedding.SUPPORTED_MODELS = []
     CustomTextEmbedding.POSTPROCESSING_MAPPING = {}
     CustomTextCrossEncoder.SUPPORTED_MODELS = []
+
+
+@pytest.fixture
+def mixed_integer_onnx_model(tmp_path: Path) -> Path:
+    # The graph sums the token IDs, attention mask, and segment IDs as floats.
+    # It expects int32 token/segment IDs and an int64 attention mask.
+    copyfile(Path(__file__).with_name("misc") / "text_input_types.onnx", tmp_path / "model.onnx")
+    tokenizer = Tokenizer(
+        WordLevel({"[PAD]": 0, "[UNK]": 1, "hello": 2, "world": 3}, unk_token="[UNK]")
+    )
+    tokenizer.pre_tokenizer = Whitespace()
+    tokenizer.save(str(tmp_path / "tokenizer.json"))
+    (tmp_path / "tokenizer_config.json").write_text(
+        '{"model_max_length": 16, "pad_token": "[PAD]"}', encoding="utf-8"
+    )
+    return tmp_path
+
+
+def test_custom_text_embedding_onnx_input_types(mixed_integer_onnx_model: Path) -> None:
+    name = "local/text-input-types"
+    TextEmbedding.add_custom_model(
+        name,
+        pooling=PoolingType.DISABLED,
+        normalization=False,
+        sources=ModelSource(hf=name),
+        dim=2,
+        model_file="model.onnx",
+    )
+    model = TextEmbedding(
+        name,
+        cache_dir=str(mixed_integer_onnx_model),
+        specific_model_path=str(mixed_integer_onnx_model),
+        cuda=False,
+    )
+
+    np.testing.assert_array_equal(list(model.embed("hello world")), [[3.0, 4.0]])
+
+
+def test_custom_cross_encoder_onnx_input_types(mixed_integer_onnx_model: Path) -> None:
+    name = "local/cross-encoder-input-types"
+    TextCrossEncoder.add_custom_model(name, sources=ModelSource(hf=name), model_file="model.onnx")
+    model = TextCrossEncoder(
+        name,
+        cache_dir=str(mixed_integer_onnx_model),
+        specific_model_path=str(mixed_integer_onnx_model),
+        cuda=False,
+    )
+
+    assert list(model.rerank("hello", ["world"])) == [3.0]
+    assert list(model.rerank_pairs([("hello", "world")])) == [3.0]
 
 
 def test_text_custom_model():
