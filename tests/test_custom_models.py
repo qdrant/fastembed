@@ -2,6 +2,7 @@ import itertools
 import os
 from pathlib import Path
 from shutil import copyfile
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -51,7 +52,8 @@ def mixed_integer_onnx_model(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def test_custom_text_embedding_onnx_input_types(mixed_integer_onnx_model: Path) -> None:
+@pytest.fixture
+def mixed_integer_text_embedding(mixed_integer_onnx_model: Path) -> TextEmbedding:
     name = "local/text-input-types"
     TextEmbedding.add_custom_model(
         name,
@@ -61,14 +63,46 @@ def test_custom_text_embedding_onnx_input_types(mixed_integer_onnx_model: Path) 
         dim=2,
         model_file="model.onnx",
     )
-    model = TextEmbedding(
+    return TextEmbedding(
         name,
         cache_dir=str(mixed_integer_onnx_model),
         specific_model_path=str(mixed_integer_onnx_model),
         cuda=False,
     )
 
-    np.testing.assert_array_equal(list(model.embed("hello world")), [[3.0, 4.0]])
+
+def test_custom_text_embedding_onnx_input_types(
+    mixed_integer_text_embedding: TextEmbedding,
+) -> None:
+    np.testing.assert_array_equal(
+        list(mixed_integer_text_embedding.embed("hello world")), [[3.0, 4.0]]
+    )
+
+
+def test_custom_text_embedding_accepts_int32_limits(
+    mixed_integer_text_embedding: TextEmbedding, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    encoded = SimpleNamespace(ids=[-(2**31), 2**31 - 1], attention_mask=[0, 0])
+    tokenizer = SimpleNamespace(encode_batch=lambda _documents: [encoded])
+    monkeypatch.setattr(mixed_integer_text_embedding.model, "tokenizer", tokenizer)
+
+    embeddings = list(mixed_integer_text_embedding.embed("boundary token IDs"))
+    expected = np.array([[-(2**31), 2**31 - 1]], dtype=np.float32)
+    np.testing.assert_array_equal(embeddings, expected)
+
+
+@pytest.mark.parametrize("token_id", [-(2**31) - 1, 2**31])
+def test_custom_text_embedding_rejects_int32_overflow(
+    mixed_integer_text_embedding: TextEmbedding, monkeypatch: pytest.MonkeyPatch, token_id: int
+) -> None:
+    encoded = SimpleNamespace(ids=[token_id], attention_mask=[0])
+    tokenizer = SimpleNamespace(encode_batch=lambda _documents: [encoded])
+    monkeypatch.setattr(mixed_integer_text_embedding.model, "tokenizer", tokenizer)
+
+    with pytest.raises(
+        ValueError, match="ONNX input 'input_ids' contains values outside the int32 range"
+    ):
+        list(mixed_integer_text_embedding.embed("out-of-range token ID"))
 
 
 def test_custom_cross_encoder_onnx_input_types(mixed_integer_onnx_model: Path) -> None:
