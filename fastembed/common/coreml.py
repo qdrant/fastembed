@@ -326,7 +326,7 @@ class CoreMLMixin(OnnxModel[NumpyArray], ModelManagement[DenseModelDescription])
         self, output_names: list[str] | None, onnx_input: dict[str, Any]
     ) -> list[Any]:
         if self._coreml_runner is not None:
-            return self._coreml_runner.run(onnx_input, output_names)
+            return self._coreml_runner.run(self._match_int32_inputs(onnx_input), output_names)
         return super()._run_model_with_shrinkage(output_names, onnx_input)
 
     def _unbudgeted_length(self) -> int:
