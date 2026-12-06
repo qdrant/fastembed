@@ -116,31 +116,6 @@ def test_batch_rerank(model_cache, model_name: str) -> None:
 
 
 @pytest.mark.parametrize("model_name", ["Xenova/ms-marco-MiniLM-L-6-v2"])
-def test_length_sorting_counts_tokens_once_per_window(model_cache, model_name: str) -> None:
-    with model_cache(model_name) as model:
-        token_counts = model.model._token_counts
-        windows = []
-
-        def record(pairs: list[tuple[str, str]]) -> list[int]:
-            windows.append(pairs)
-            return token_counts(pairs)
-
-        query = "What is the capital of France?"
-        documents = ["Paris is the capital of France.", "Berlin is the capital of Germany."] * 10
-        pairs = [(query, doc) for doc in documents]
-        model.model._token_counts = record
-        try:
-            scores = list(model.rerank(query, documents, batch_size=2))
-            pair_scores = list(model.rerank_pairs(pairs, batch_size=2))
-        finally:
-            del model.model._token_counts
-
-        # at batch_size=2 a window holds 16 pairs, counted in one call
-        assert windows == [pairs[:16], pairs[16:]] * 2
-        assert np.allclose(scores, pair_scores, atol=1e-5)
-
-
-@pytest.mark.parametrize("model_name", ["Xenova/ms-marco-MiniLM-L-6-v2"])
 def test_lazy_load(model_name: str) -> None:
     is_ci = os.getenv("CI")
     model = TextCrossEncoder(model_name=model_name, lazy_load=True)

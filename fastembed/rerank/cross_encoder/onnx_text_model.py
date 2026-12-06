@@ -13,7 +13,7 @@ from fastembed.common.onnx_model import (
     OnnxOutputContext,
     OnnxProvider,
 )
-from fastembed.common.preprocessor_utils import count_tokens, load_tokenizer
+from fastembed.common.preprocessor_utils import load_tokenizer
 from fastembed.common.types import Device, NumpyArray
 from fastembed.common.utils import (
     available_core_count,
@@ -223,16 +223,19 @@ class OnnxCrossEncoderModel(OnnxModel[float]):
         """
         return onnx_input
 
-    def _token_counts(self, pairs: list[tuple[str, str]]) -> list[int]:
-        """The token count of each (query, document) pair."""
+    def _token_counts(self, pairs: Iterable[tuple[str, str]], batch_size: int = 256) -> list[int]:
         self._ensure_tokenizer()
         assert self.tokenizer is not None
-        return count_tokens(self.tokenizer, pairs)
+        return [
+            sum(encoding.attention_mask)
+            for batch in iter_batch(pairs, batch_size)
+            for encoding in self.tokenizer.encode_batch_fast(batch)
+        ]
 
     def _token_count(
         self, pairs: Iterable[tuple[str, str]], batch_size: int = 1024, **_: Any
     ) -> int:
-        return sum(sum(self._token_counts(batch)) for batch in iter_batch(pairs, batch_size))
+        return sum(self._token_counts(pairs, batch_size))
 
 
 class TextRerankerWorker(EmbeddingWorker[float]):

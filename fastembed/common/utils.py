@@ -109,8 +109,7 @@ def iter_length_sorted_windows(
 
     A larger window saves more padding, but reads more texts ahead and delays the first output.
     Length is the token count after truncation, so truncated texts tie and keep their order.
-    `token_counts` gets a whole window and returns the count of each of its texts, so that a
-    tokenizer counts them in batched calls rather than one call per text.
+    `token_counts` gets a whole window, so a tokenizer can count it in batches.
 
     `max_batch_tokens` (e.g. `MAX_BATCH_TOKENS`) caps a batch below `batch_size` texts: it holds
     at most that many padded tokens (texts x the longest text). Past `ATTENTION_LENGTH` tokens the

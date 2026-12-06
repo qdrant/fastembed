@@ -9,7 +9,7 @@ from numpy.typing import NDArray
 from tokenizers import Encoding, Tokenizer
 
 from fastembed.common.onnx_model import EmbeddingWorker, OnnxModel, OnnxOutputContext, T
-from fastembed.common.preprocessor_utils import count_tokens, load_tokenizer
+from fastembed.common.preprocessor_utils import load_tokenizer
 from fastembed.common.types import Device, NumpyArray, OnnxProvider
 from fastembed.common.utils import (
     available_core_count,
@@ -217,15 +217,18 @@ class OnnxTextModel(OnnxModel[T]):
                 for output in pool.ordered_map(batches(), **params)
             )
 
-    def _token_counts(self, texts: list[str]) -> list[int]:
-        """The token count of each text."""
+    def _token_counts(self, texts: Iterable[str], batch_size: int = 256) -> list[int]:
         self._ensure_tokenizer()
         assert self.tokenizer is not None
-        return count_tokens(self.tokenizer, texts)
+        return [
+            sum(encoding.attention_mask)
+            for batch in iter_batch(texts, batch_size)
+            for encoding in self.tokenizer.encode_batch_fast(batch)
+        ]
 
     def _token_count(self, texts: str | Iterable[str], batch_size: int = 1024, **_: Any) -> int:
         texts = [texts] if isinstance(texts, str) else texts
-        return sum(sum(self._token_counts(batch)) for batch in iter_batch(texts, batch_size))
+        return sum(self._token_counts(texts, batch_size))
 
 
 class TextEmbeddingWorker(EmbeddingWorker[T]):

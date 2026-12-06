@@ -1,6 +1,6 @@
 import json
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -149,32 +149,6 @@ def load_tokenizer(model_dir: Path) -> tuple[Tokenizer, dict[str, int]]:
     }
 
     return tokenizer, special_token_to_id
-
-
-# inputs per tokenizer call in `count_tokens`
-TOKEN_COUNT_CHUNK = 256
-
-
-def count_tokens(tokenizer: Tokenizer, inputs: Sequence[str | tuple[str, str]]) -> list[int]:
-    """Count the tokens of each input, texts or (query, document) pairs, after truncation.
-
-    Inputs go to the tokenizer in batched calls of `TOKEN_COUNT_CHUNK` inputs of similar character
-    length. The tokenizer pads a call to its longest input, so one long input among many short
-    ones would pad all of them to its length, e.g. 2048 texts x 8192 tokens for an 8k context.
-    """
-    order = sorted(range(len(inputs)), key=lambda i: _character_count(inputs[i]))
-    counts = [0] * len(inputs)
-    for start in range(0, len(order), TOKEN_COUNT_CHUNK):
-        chunk = order[start : start + TOKEN_COUNT_CHUNK]
-        # encode_batch_fast skips the character offsets, which are not needed here
-        encodings = tokenizer.encode_batch_fast([inputs[i] for i in chunk])
-        for i, encoding in zip(chunk, encodings, strict=True):
-            counts[i] = sum(encoding.attention_mask)
-    return counts
-
-
-def _character_count(text_input: str | tuple[str, str]) -> int:
-    return len(text_input) if isinstance(text_input, str) else sum(map(len, text_input))
 
 
 def load_preprocessor(model_dir: Path) -> Compose:
