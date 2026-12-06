@@ -47,12 +47,20 @@ def mean_pooling(input_array: NumpyArray, attention_mask: NDArray[np.int64]) -> 
 def first_token_pooling(
     input_array: NumpyArray, attention_mask: NDArray[np.int64] | None
 ) -> NumpyArray:
-    """Take the first non-padding token's embedding in each sequence."""
+    """Take the first non-padding token's embedding in each sequence.
+
+    Fully masked or empty sequences return zeros.
+    """
+    if input_array.shape[1] == 0:
+        return np.zeros((input_array.shape[0], input_array.shape[2]), dtype=input_array.dtype)
+
     if attention_mask is None or np.all(attention_mask[:, 0]):
         return input_array[:, 0]
 
     first_token_indices = np.argmax(attention_mask, axis=1)
-    return input_array[np.arange(input_array.shape[0]), first_token_indices]
+    pooled = input_array[np.arange(input_array.shape[0]), first_token_indices]
+    # argmax returns 0 for an all-zero row, which is the pad position.
+    return np.where(attention_mask.any(axis=1, keepdims=True), pooled, 0)
 
 
 def last_token_pooling(input_array: NumpyArray, attention_mask: NDArray[np.int64]) -> NumpyArray:
