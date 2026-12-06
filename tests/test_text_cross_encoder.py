@@ -20,6 +20,7 @@ CANONICAL_SCORE_VALUES = {
     "jinaai/jina-reranker-v1-tiny-en": np.array([2.5911, 0.1122]),
     "jinaai/jina-reranker-v1-turbo-en": np.array([1.8295, -2.8908]),
     "jinaai/jina-reranker-v2-base-multilingual": np.array([1.6533, -1.6455]),
+    "christianengel/rerank-mini-32m": np.array([2.0728154, -3.7748005]),
 }
 
 

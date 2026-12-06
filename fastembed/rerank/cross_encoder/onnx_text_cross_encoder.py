@@ -80,6 +80,14 @@ supported_onnx_models: list[BaseModelDescription] = [
         sources=ModelSource(hf="jinaai/jina-reranker-v2-base-multilingual"),
         model_file="onnx/model.onnx",
     ),
+    BaseModelDescription(
+        model="christianengel/rerank-mini-32m",
+        description="32M ModernBERT cross-encoder reranker with 8K context length.",
+        license="apache-2.0",
+        size_in_GB=0.13,
+        sources=ModelSource(hf="christianengel/rerank-mini-32m"),
+        model_file="onnx/model.onnx",
+    ),
 ]
 
 
