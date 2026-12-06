@@ -348,6 +348,29 @@ def test_arena_shrinkage_once_per_window() -> None:
         delete_model_cache(model.model._model_dir)
 
 
+def test_length_sorting_counts_tokens_once_per_window(monkeypatch) -> None:
+    model = TextEmbedding("BAAI/bge-small-en-v1.5", providers=["CPUExecutionProvider"])
+    token_counts = model.model._token_counts
+    windows = []
+
+    def record(texts: list[str]) -> list[int]:
+        windows.append(texts)
+        return token_counts(texts)
+
+    single = np.stack([next(iter(model.embed([doc]))) for doc in ("hello world", "a b c d e f")])
+    monkeypatch.setattr(model.model, "_token_counts", record)
+    # the longer text is sorted ahead of the shorter one in every batch
+    docs = ["hello world", "a b c d e f"] * 10
+
+    embeddings = np.stack(list(model.embed(docs, batch_size=2)))
+
+    # at batch_size=2 a window holds 16 texts, counted in one call
+    assert windows == [docs[:16], docs[16:]]
+    assert np.allclose(embeddings, np.tile(single, (10, 1)), atol=1e-3)
+    if os.getenv("CI"):
+        delete_model_cache(model.model._model_dir)
+
+
 def test_arena_shrinkage_skipped_in_workers() -> None:
     from fastembed.common.utils import define_cache_dir
     from fastembed.text.onnx_embedding import OnnxTextEmbeddingWorker

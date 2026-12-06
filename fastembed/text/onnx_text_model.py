@@ -9,7 +9,7 @@ from numpy.typing import NDArray
 from tokenizers import Encoding, Tokenizer
 
 from fastembed.common.onnx_model import EmbeddingWorker, OnnxModel, OnnxOutputContext, T
-from fastembed.common.preprocessor_utils import load_tokenizer
+from fastembed.common.preprocessor_utils import count_tokens, load_tokenizer
 from fastembed.common.types import Device, NumpyArray, OnnxProvider
 from fastembed.common.utils import (
     available_core_count,
@@ -165,7 +165,7 @@ class OnnxTextModel(OnnxModel[T]):
                     iter_length_sorted_windows(
                         documents,
                         batch_size,
-                        self._token_count,
+                        self._token_counts,
                         max_batch_tokens=self._batch_token_budget(),
                         attention_heads=self._attention_heads,
                         unbudgeted_length=self._unbudgeted_length(),
@@ -205,7 +205,7 @@ class OnnxTextModel(OnnxModel[T]):
                 for indices, batch in iter_length_sorted_batches(
                     documents,
                     batch_size,
-                    self._token_count,
+                    self._token_counts,
                     max_batch_tokens=max_batch_tokens,
                     attention_heads=self._attention_heads,
                 ):
@@ -217,16 +217,15 @@ class OnnxTextModel(OnnxModel[T]):
                 for output in pool.ordered_map(batches(), **params)
             )
 
-    def _token_count(self, texts: str | Iterable[str], batch_size: int = 1024, **_: Any) -> int:
+    def _token_counts(self, texts: list[str]) -> list[int]:
+        """The token count of each text."""
         self._ensure_tokenizer()
-        token_num = 0
         assert self.tokenizer is not None
-        texts = [texts] if isinstance(texts, str) else texts
-        for batch in iter_batch(texts, batch_size):
-            for tokens in self.tokenizer.encode_batch(batch):
-                token_num += sum(tokens.attention_mask)
+        return count_tokens(self.tokenizer, texts)
 
-        return token_num
+    def _token_count(self, texts: str | Iterable[str], batch_size: int = 1024, **_: Any) -> int:
+        texts = [texts] if isinstance(texts, str) else texts
+        return sum(sum(self._token_counts(batch)) for batch in iter_batch(texts, batch_size))
 
 
 class TextEmbeddingWorker(EmbeddingWorker[T]):

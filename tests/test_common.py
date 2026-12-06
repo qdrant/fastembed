@@ -14,7 +14,15 @@ from fastembed import (
     list_supported_models,
 )
 from fastembed.common.model_management import ModelManagement
-from fastembed.common.utils import iter_batch, last_token_pooling, mean_pooling, normalize
+from fastembed.common.utils import (
+    iter_batch,
+    iter_length_sorted_batches,
+    iter_length_sorted_windows,
+    last_token_pooling,
+    mean_pooling,
+    normalize,
+    restore_order,
+)
 
 
 def test_text_list_supported_models():
@@ -122,3 +130,36 @@ def test_iter_batch_rejects_non_positive_size():
 
     with pytest.raises(ValueError, match="batch_size must be >= 1, got -1"):
         iter_batch([1, 2, 3], -1)
+
+
+def test_length_sorted_windows_count_each_window_in_one_call():
+    texts = ["a", "bbb", "cc", "dddd", "eeeee", "f", "gg"]
+    calls = []
+
+    def token_counts(window: list[str]) -> list[int]:
+        calls.append(window)
+        return [len(text) for text in window]
+
+    windows = list(iter_length_sorted_windows(texts, 2, token_counts, window_batches=2))
+
+    assert calls == [texts[:4], texts[4:]]
+    # longest first within each window, indices into `texts`
+    assert windows == [
+        [([3, 1], ["dddd", "bbb"]), ([2, 0], ["cc", "a"])],
+        [([4, 6], ["eeeee", "gg"]), ([5], ["f"])],
+    ]
+    batches = [batch for window in windows for batch in window]
+    assert list(restore_order(batches)) == texts
+
+
+def test_length_sorted_batches_keep_the_token_budget():
+    texts = ["x" * 4, "x", "x" * 2, "x" * 3]
+
+    batches = list(
+        iter_length_sorted_batches(
+            texts, 4, lambda window: [len(text) for text in window], max_batch_tokens=8
+        )
+    )
+
+    # a batch holds at most 8 padded tokens: texts x the longest text
+    assert batches == [([0, 3], ["xxxx", "xxx"]), ([2, 1], ["xx", "x"])]

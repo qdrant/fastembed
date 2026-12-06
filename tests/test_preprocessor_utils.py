@@ -9,7 +9,8 @@ import numpy as np
 import pytest
 from tokenizers import Tokenizer
 
-from fastembed.common.preprocessor_utils import load_tokenizer
+from fastembed.common import preprocessor_utils
+from fastembed.common.preprocessor_utils import count_tokens, load_tokenizer
 from fastembed.text.text_embedding import TextEmbedding
 from tests.utils import delete_model_cache
 
@@ -379,3 +380,39 @@ def test_list_valued_map_entries_are_registered(make_model_dir, additional) -> N
     _, specials = load_tokenizer(model_dir)
 
     assert "<|list_str|>" in specials
+
+
+def _single_counts(tokenizer: Tokenizer, inputs: list) -> list[int]:
+    return [sum(tokenizer.encode_batch([text_input])[0].attention_mask) for text_input in inputs]
+
+
+def test_count_tokens_matches_counting_one_input_at_a_time(make_model_dir, monkeypatch) -> None:
+    tokenizer, _ = load_tokenizer(make_model_dir())
+    # several chunks of mixed lengths, including empty and truncated texts
+    monkeypatch.setattr(preprocessor_utils, "TOKEN_COUNT_CHUNK", 4)
+    texts = [" ".join(["word"] * n) for n in (3, 0, 700, 12, 1, 40, 5, 2, 600, 9, 0)]
+    pairs = [("what is a word?", text) for text in texts]
+
+    assert count_tokens(tokenizer, texts) == _single_counts(tokenizer, texts)
+    assert count_tokens(tokenizer, pairs) == _single_counts(tokenizer, pairs)
+    assert count_tokens(tokenizer, []) == []
+
+
+def test_count_tokens_does_not_pad_short_inputs_to_long_ones(make_model_dir, monkeypatch) -> None:
+    tokenizer, _ = load_tokenizer(make_model_dir())
+    monkeypatch.setattr(preprocessor_utils, "TOKEN_COUNT_CHUNK", 4)
+    padded_lengths = []
+
+    class RecordingTokenizer:
+        def encode_batch_fast(self, inputs: list) -> list:
+            encodings = tokenizer.encode_batch_fast(inputs)
+            padded_lengths.append([len(encoding) for encoding in encodings])
+            return encodings
+
+    texts = ["word"] * 7 + [" ".join(["word"] * 600)]
+
+    counts = count_tokens(RecordingTokenizer(), texts)  # type: ignore[arg-type]
+
+    assert counts == [3] * 7 + [512]
+    # the long text shares a call with the 3 longest of the rest only
+    assert padded_lengths == [[3] * 4, [512] * 4]

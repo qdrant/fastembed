@@ -96,7 +96,7 @@ ATTENTION_HEADS = 16
 def iter_length_sorted_windows(
     texts: Iterable[T],
     batch_size: int,
-    token_count: Callable[[T], int],
+    token_counts: Callable[[list[T]], list[int]],
     window_batches: int = 8,
     max_batch_tokens: int | None = None,
     attention_heads: int | None = None,
@@ -109,6 +109,8 @@ def iter_length_sorted_windows(
 
     A larger window saves more padding, but reads more texts ahead and delays the first output.
     Length is the token count after truncation, so truncated texts tie and keep their order.
+    `token_counts` gets a whole window and returns the count of each of its texts, so that a
+    tokenizer counts them in batched calls rather than one call per text.
 
     `max_batch_tokens` (e.g. `MAX_BATCH_TOKENS`) caps a batch below `batch_size` texts: it holds
     at most that many padded tokens (texts x the longest text). Past `ATTENTION_LENGTH` tokens the
@@ -123,7 +125,7 @@ def iter_length_sorted_windows(
     heads = attention_heads or ATTENTION_HEADS
     offset = 0
     for window in iter_batch(texts, batch_size * window_batches):
-        lengths = [token_count(text) for text in window]
+        lengths = token_counts(window)
         order = sorted(range(len(window)), key=lambda i: lengths[i], reverse=True)
         batches = []
         start = 0
@@ -145,14 +147,14 @@ def iter_length_sorted_windows(
 def iter_length_sorted_batches(
     texts: Iterable[T],
     batch_size: int,
-    token_count: Callable[[T], int],
+    token_counts: Callable[[list[T]], list[int]],
     window_batches: int = 8,
     max_batch_tokens: int | None = None,
     attention_heads: int | None = None,
 ) -> Iterable[tuple[list[int], list[T]]]:
     """The batches of `iter_length_sorted_windows`, one at a time."""
     for window in iter_length_sorted_windows(
-        texts, batch_size, token_count, window_batches, max_batch_tokens, attention_heads
+        texts, batch_size, token_counts, window_batches, max_batch_tokens, attention_heads
     ):
         yield from window
 
