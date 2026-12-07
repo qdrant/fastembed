@@ -181,10 +181,15 @@ def define_cache_dir(cache_dir: str | None = None) -> Path:
     return cache_path
 
 
-# the CPU quota of the process's cgroup: v2 keeps "<quota> <period>" in one file, v1 in two
-CGROUP_V2_CPU_MAX = Path("/sys/fs/cgroup/cpu.max")
-CGROUP_V1_CPU_QUOTA = Path("/sys/fs/cgroup/cpu/cpu.cfs_quota_us")
-CGROUP_V1_CPU_PERIOD = Path("/sys/fs/cgroup/cpu/cpu.cfs_period_us")
+# the process's cgroups, one "<hierarchy id>:<controllers>:<path>" line each, "0::<path>" for v2
+PROC_SELF_CGROUP = Path("/proc/self/cgroup")
+# where the cgroup v2 hierarchy and the cgroup v1 cpu controller are mounted
+CGROUP_V2_ROOT = Path("/sys/fs/cgroup")
+CGROUP_V1_CPU_ROOT = Path("/sys/fs/cgroup/cpu")
+# the CPU quota of a cgroup: v2 keeps "<quota> <period>" in one file, v1 in two
+CGROUP_V2_CPU_MAX = "cpu.max"
+CGROUP_V1_CPU_QUOTA = "cpu.cfs_quota_us"
+CGROUP_V1_CPU_PERIOD = "cpu.cfs_period_us"
 # the quota values of a cgroup without a CPU limit, in v2 and v1
 CGROUP_NO_QUOTA = ("max", "-1")
 # a directory per CPU; topology/thread_siblings_list names the CPUs sharing its core (hyperthreads)
@@ -253,13 +258,60 @@ def _core_count(cpus: Iterable[int] | None) -> int | None:
 
 
 def _cgroup_cpu_limit() -> int | None:
-    """Whole CPUs of the cgroup v2 or v1 quota, None without a quota or when it can't be read."""
+    """Whole CPUs of the tightest cgroup v2 or v1 quota on the process's cgroup or its ancestors,
+    None without a quota or when none can be read.
+
+    The process's cgroup is the mount root only inside a cgroup namespace (most containers). On a
+    host it's nested, e.g. a systemd unit or slice with `CPUQuota=`, so its path is read from
+    /proc/self/cgroup. A quota on an ancestor limits the cgroups below it as well.
+    """
+    v2_path, v1_path = _own_cgroup_paths()
+    limits = [
+        _cpu_quota_limit(directory / CGROUP_V2_CPU_MAX)
+        for directory in _cgroup_dirs(CGROUP_V2_ROOT, v2_path)
+    ]
+    limits += [
+        _cpu_quota_limit(directory / CGROUP_V1_CPU_QUOTA, directory / CGROUP_V1_CPU_PERIOD)
+        for directory in _cgroup_dirs(CGROUP_V1_CPU_ROOT, v1_path)
+    ]
+    found = [limit for limit in limits if limit is not None]
+    return min(found) if found else None
+
+
+def _own_cgroup_paths() -> tuple[str, str]:
+    """The process's cgroup v2 path and cgroup v1 cpu controller path, "/" when not listed."""
+    v2_path = v1_path = "/"
     try:
-        try:
-            quota, period = CGROUP_V2_CPU_MAX.read_text().split()
-        except Exception:  # no cgroup v2, or a cpu.max that can't be parsed  # noqa: BLE001
-            quota = CGROUP_V1_CPU_QUOTA.read_text().strip()
-            period = CGROUP_V1_CPU_PERIOD.read_text().strip()
+        for line in PROC_SELF_CGROUP.read_text().splitlines():
+            hierarchy, controllers, path = line.split(":", 2)
+            if hierarchy == "0" and not controllers:
+                v2_path = path
+            elif "cpu" in controllers.split(","):
+                v1_path = path
+    except Exception:  # noqa: BLE001, S110
+        pass
+    return v2_path, v1_path
+
+
+def _cgroup_dirs(root: Path, path: str) -> list[Path]:
+    """The directories of the cgroup `path` under `root` and of its ancestors, up to `root`."""
+    parts = [part for part in path.split("/") if part]
+    if ".." in parts:  # a cgroup outside this cgroup namespace, its quota can't be read
+        parts = []
+    return [root.joinpath(*parts[:depth]) for depth in range(len(parts), -1, -1)]
+
+
+def _cpu_quota_limit(quota_file: Path, period_file: Path | None = None) -> int | None:
+    """Whole CPUs of one cgroup's quota, the period in `quota_file` too when `period_file` is None.
+
+    None without a quota or when it can't be read.
+    """
+    try:
+        if period_file is None:
+            quota, period = quota_file.read_text().split()
+        else:
+            quota = quota_file.read_text().strip()
+            period = period_file.read_text().strip()
         if quota in CGROUP_NO_QUOTA:
             return None
         return max(1, int(quota) // int(period))
