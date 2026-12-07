@@ -4,8 +4,9 @@ import numpy as np
 import pytest
 
 from fastembed import LateInteractionTextEmbedding
-from fastembed.postprocess import Muvera
+from fastembed.postprocess import SMVE, Muvera
 from fastembed.postprocess.muvera import MAX_HAMMING_DISTANCE, hamming_distance_matrix
+from fastembed.postprocess.smve import TOKEN_CHUNK_SIZE, top_k_per_row
 
 CANONICAL_VALUES = [-2.61810007e-04, 1.89005750e00, -2.32070747e00]
 CANONICAL_QUERY_VALUES = [
@@ -132,3 +133,99 @@ def test_muvera_dict_round_trip():
 
         with pytest.raises(ValueError, match="fingerprint"):
             Muvera.from_dict({**config, "fingerprint": "0" * 16})
+
+
+# Stored document vectors only match new queries while the anchors stay the same, so these pin them.
+SMVE_CANONICAL_INDICES = [2548, 2977, 4056]
+SMVE_CANONICAL_DOCUMENT_VALUES = [2.0736816, 2.0441308, 1.9088527]
+SMVE_CANONICAL_QUERY_VALUES = [6.221045, 6.1323924, 7.6354108]
+
+
+def smve_reference(vectors: np.ndarray, anchors: np.ndarray, k: int, is_query: bool) -> np.ndarray:
+    """Dense version of the SMVE transform from the TopK blog post."""
+    projections = vectors @ anchors
+    top = np.argsort(-projections, axis=1)[:, :k]
+    sparse = np.zeros_like(projections)
+    np.put_along_axis(sparse, top, np.take_along_axis(projections, top, axis=1), axis=1)
+    pooled = sparse.sum(axis=0)
+    if is_query:
+        return pooled
+    return pooled / np.maximum((sparse != 0).sum(axis=0), 1)
+
+
+def test_smve_canonical_values():
+    model = LateInteractionTextEmbedding("colbert-ir/colbertv2.0", lazy_load=True)
+    multivector = np.random.default_rng(42).random((10, 128))
+
+    for smve in (SMVE(dim=DIM), SMVE.from_multivector_model(model)):
+        assert smve.embedding_size == 65536
+        document = smve.process_document(multivector)
+        query = smve.process_query(multivector)
+        np.testing.assert_array_equal(document.indices, query.indices)
+        positions = np.searchsorted(document.indices, SMVE_CANONICAL_INDICES)
+        np.testing.assert_array_equal(document.indices[positions], SMVE_CANONICAL_INDICES)
+        np.testing.assert_allclose(
+            document.values[positions], SMVE_CANONICAL_DOCUMENT_VALUES, rtol=1e-5
+        )
+        np.testing.assert_allclose(query.values[positions], SMVE_CANONICAL_QUERY_VALUES, rtol=1e-5)
+
+
+@pytest.mark.parametrize(
+    "width,k",
+    [(128, 2), (256, 4), (1000, 8), (2048, 8), (4096, 32)],  # fallback and blocked top-k paths
+)
+def test_smve_matches_dense_reference(width, k):
+    rng = np.random.default_rng(0)
+    vectors = rng.standard_normal((TOKEN_CHUNK_SIZE + 44, 16)).astype(np.float32)
+    center = rng.standard_normal(16).astype(np.float32)
+
+    for smve_center in (None, center):
+        smve = SMVE(dim=16, width=width, k=k, center=smve_center)
+        shifted = vectors if smve_center is None else vectors - smve_center
+        for is_query, encode in ((True, smve.process_query), (False, smve.process_document)):
+            result = encode(vectors)
+            assert np.all(np.diff(result.indices) > 0)
+            dense = np.zeros(width)
+            dense[result.indices] = result.values
+            np.testing.assert_allclose(
+                dense, smve_reference(shifted, smve.anchors, k, is_query), rtol=1e-5, atol=1e-6
+            )
+
+
+@pytest.mark.parametrize("k", [1, 7, 64, 127])
+def test_top_k_per_row_is_exact(k):
+    projections = np.random.default_rng(1).standard_normal((50, 8192)).astype(np.float32)
+    indices, values = top_k_per_row(projections, k)
+    expected = np.argsort(-projections, axis=1)[:, :k]
+    for row in range(len(projections)):
+        assert set(indices[row]) == set(expected[row])
+    np.testing.assert_array_equal(values, np.take_along_axis(projections, indices, axis=1))
+
+
+def test_smve_compute_center():
+    rng = np.random.default_rng(0)
+    multivectors = [rng.standard_normal((n, 8)) for n in (3, 10, 1)]
+    np.testing.assert_allclose(
+        SMVE.compute_center(iter(multivectors)),
+        np.concatenate(multivectors).mean(axis=0),
+        rtol=1e-6,
+    )
+    with pytest.raises(ValueError, match="without token vectors"):
+        SMVE.compute_center([])
+
+
+def test_smve_invalid_inputs_raise_value_error():
+    with pytest.raises(ValueError, match="k must be between"):
+        SMVE(dim=4, width=8, k=9)
+    with pytest.raises(ValueError, match="k must be between"):
+        SMVE(dim=4, width=8, k=0)
+    with pytest.raises(ValueError, match="center of shape"):
+        SMVE(dim=4, center=np.zeros(3))
+
+    smve = SMVE(dim=4, width=64, k=2)
+    with pytest.raises(ValueError, match="empty multivector"):
+        smve.process_document(np.empty((0, 4)))
+    with pytest.raises(ValueError, match="empty multivector"):
+        smve.process_query(np.empty((0, 4)))
+    with pytest.raises(ValueError, match="Expected vectors of shape"):
+        smve.process_document(np.zeros((2, 5)))
