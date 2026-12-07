@@ -285,12 +285,46 @@ class ModelManagement(Generic[T]):
                         }
             return meta
 
+        def _load_file_metadata(metadata_path: Path) -> dict[str, dict[str, int | str]] | None:
+            try:
+                data = json.loads(metadata_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as e:
+                logger.warning(f"Error reading metadata: {e!s}")
+                return None
+            if not isinstance(data, dict) or not all(
+                isinstance(k, str)
+                and isinstance(v, dict)
+                and isinstance(v.get("size"), int)
+                and not isinstance(v.get("size"), bool)
+                and isinstance(v.get("blob_id"), str)
+                for k, v in data.items()
+            ):
+                logger.warning("Invalid metadata format.")
+                return None
+            return data
+
         def _save_file_metadata(model_dir: Path, meta: dict[str, dict[str, int | str]]) -> None:
+            tmp_path: str | None = None
             try:
                 if not model_dir.exists():
                     model_dir.mkdir(parents=True, exist_ok=True)
-                (model_dir / cls.METADATA_FILE).write_text(json.dumps(meta))
+                with tempfile.NamedTemporaryFile(
+                    mode="w",
+                    dir=model_dir,
+                    prefix=".files_metadata.",
+                    suffix=".tmp",
+                    delete=False,
+                    encoding="utf-8",
+                ) as tmp_file:
+                    tmp_path = tmp_file.name
+                    json.dump(meta, tmp_file)
+                os.replace(tmp_path, model_dir / cls.METADATA_FILE)
             except (OSError, ValueError) as e:
+                if tmp_path is not None:
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
                 logger.warning(f"Error saving metadata: {e!s}")
 
         allow_patterns = [
@@ -330,8 +364,10 @@ class ModelManagement(Generic[T]):
                 )
                 metadata_file = snapshot_dir / cls.METADATA_FILE
                 if metadata_file.exists():
-                    metadata = json.loads(metadata_file.read_text())
-                    if not _verify_files_from_metadata(snapshot_dir, metadata, repo_files=[]):
+                    metadata = _load_file_metadata(metadata_file)
+                    if metadata is not None and not _verify_files_from_metadata(
+                        snapshot_dir, metadata, repo_files=[]
+                    ):
                         # A size mismatch on one of this model's own files (its weights, or
                         # whatever else its description lists) means loading would later fail
                         # with a cryptic error, so the snapshot is not offered at all. A
@@ -407,16 +443,17 @@ class ModelManagement(Generic[T]):
 
         # a forced download re-fetches every file, so show progress and re-collect the metadata
         if not kwargs.get("force_download") and snapshot_dir.exists() and metadata_file.exists():
-            metadata = json.loads(metadata_file.read_text())
-            # metadata lacking a requested file, e.g. a new model_file, can't vouch for it
-            requested_files = {f.path for f in repo_files if f.path in allow_patterns}
-            stored_files = {_repo_relative_path(Path(rel_path)) for rel_path in metadata}
-            # empty metadata lists no files, so it can't vouch for the cached ones
-            verified_metadata = (
-                bool(metadata)
-                and requested_files.issubset(stored_files)
-                and _verify_files_from_metadata(snapshot_dir, metadata, repo_files)
-            )
+            metadata = _load_file_metadata(metadata_file)
+            if metadata is not None:
+                # metadata lacking a requested file, e.g. a new model_file, can't vouch for it
+                requested_files = {f.path for f in repo_files if f.path in allow_patterns}
+                stored_files = {_repo_relative_path(Path(rel_path)) for rel_path in metadata}
+                # empty metadata lists no files, so it can't vouch for the cached ones
+                verified_metadata = (
+                    bool(metadata)
+                    and requested_files.issubset(stored_files)
+                    and _verify_files_from_metadata(snapshot_dir, metadata, repo_files)
+                )
 
         if verified_metadata:
             disable_progress_bars()
