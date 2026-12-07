@@ -51,6 +51,23 @@ def test_empty_multivectors_raise_value_error():
         muvera.process_query(empty)
 
 
+@pytest.mark.parametrize(
+    "input_dtype, expected_dtype",
+    [(np.float16, np.float32), (np.float32, np.float32), (np.float64, np.float64)],
+)
+@pytest.mark.parametrize("method", ["process_document", "process_query"])
+@pytest.mark.parametrize("dim_proj", [8, 32])
+def test_muvera_output_does_not_widen_float_vectors(input_dtype, expected_dtype, method, dim_proj):
+    vectors = np.random.default_rng(0).normal(size=(8, 32)).astype(input_dtype)
+    muvera = Muvera(dim=32, k_sim=3, dim_proj=dim_proj, r_reps=2)
+    result = getattr(muvera, method)(vectors)
+    reference = getattr(muvera, method)(vectors.astype(np.float64))
+
+    assert result.dtype == expected_dtype
+    assert np.isfinite(result).all()
+    np.testing.assert_allclose(result, reference, rtol=1e-5, atol=1e-6)
+
+
 def test_muvera_fills_from_nearest_occupied_cluster():
     muvera = Muvera(dim=2, k_sim=2, dim_proj=2, r_reps=1)
     muvera.simhash_projections[0].get_cluster_ids = lambda vectors: np.array([0, 3])

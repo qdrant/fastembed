@@ -300,6 +300,9 @@ class Muvera:
 
         # Store results from each random projection
         output_vectors = []
+        # Keep accumulated centers in float64, but store each encoded repetition
+        # at the model's precision so the list and final FDE do not double in size.
+        output_dtype = np.result_type(vectors.dtype, np.float32)
 
         # num of space partitions in SimHash
         num_partitions = 2**self.k_sim
@@ -350,13 +353,13 @@ class Muvera:
                 )
 
                 # Flatten cluster centers into a single vector and add to output
-                output_vectors.append(projected_centers.flatten())
+                output_vectors.append(projected_centers.flatten().astype(output_dtype, copy=False))
                 continue
 
             # If no projection needed (dim_proj == dim), use original cluster centers
-            output_vectors.append(cluster_centers.flatten())
+            output_vectors.append(cluster_centers.flatten().astype(output_dtype, copy=False))
 
-        # Concatenate results from all R_reps projections into final FDE
+        # Concatenate results from all R_reps projections into final FDE.
         return np.concatenate(output_vectors)
 
 
