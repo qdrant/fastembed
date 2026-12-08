@@ -323,8 +323,11 @@ class SMVE:
                     "k": self._k,
                 },
             )
-            sums += np.bincount(indices.ravel(), weights=values.ravel(), minlength=self.width)
-            counts += np.bincount(indices.ravel(), minlength=self.width)
+            # a zero token vector (such as padding) picks k zeros: they count for no dimension
+            kept = values.ravel() != 0
+            indices = indices.ravel()[kept]
+            sums += np.bincount(indices, weights=values.ravel()[kept], minlength=self.width)
+            counts += np.bincount(indices, minlength=self.width)
 
         nonzero = np.flatnonzero(counts)
         pooled = sums[nonzero]
