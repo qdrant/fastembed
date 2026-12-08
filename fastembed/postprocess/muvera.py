@@ -1,3 +1,5 @@
+from collections.abc import Iterable
+
 import numpy as np
 
 from fastembed.common.types import NumpyArray
@@ -92,12 +94,18 @@ class Muvera:
     3. Applying random projections for dimensionality reduction
     4. Concatenating results from all projections
 
+    Late-interaction models whose token vectors all point in a similar direction (most models
+    newer than colbertv2.0) need `center`: the mean token vector of the corpus, see
+    `compute_center`. Without it, almost every token falls into the same few SimHash clusters and
+    candidates are close to random. Leave it unset for colbertv2.0: centering makes it worse.
+
     Attributes:
         k_sim (int): Number of SimHash functions per projection
         dim (int): Input vector dimensionality
         dim_proj (int): Output dimensionality after random projection
         r_reps (int): Number of random projection repetitions
         random_seed (int): Random seed for consistent random matrix generation
+        center (NumpyArray | None): Vector subtracted from every token vector before encoding
         simhash_projections (List[SimHashProjection]): SimHash instances for clustering
         dim_reduction_projections (np.ndarray): Random projection matrices of shape (R_reps, d, d_proj)
     """
@@ -109,6 +117,7 @@ class Muvera:
         dim_proj: int = 16,
         r_reps: int = 20,
         random_seed: int = 42,
+        center: NumpyArray | None = None,
     ):
         """
         Initialize MUVERA algorithm with specified parameters.
@@ -123,19 +132,27 @@ class Muvera:
                                     Defaults to 20.
             random_seed (int, optional): Seed for random number generator to ensure
                                          reproducible results. Defaults to 42.
+            center (NumpyArray | None, optional): Vector of shape (dim,) subtracted from every
+                query and document token vector, usually the mean document token vector from
+                `compute_center`. Queries and documents must use the same center.
+                Defaults to None (no centering).
 
         Raises:
-            ValueError: If dim_proj > dim (cannot project to higher dimensionality)
+            ValueError: If dim_proj > dim (cannot project to higher dimensionality) or center
+                        has the wrong shape
         """
         if dim_proj > dim:
             raise ValueError(
                 f"Cannot project to a higher dimensionality (dim_proj={dim_proj} > dim={dim})"
             )
+        if center is not None and np.shape(center) != (dim,):
+            raise ValueError(f"Expected center of shape ({dim},), got {np.shape(center)}")
 
         self.k_sim = k_sim
         self.dim = dim
         self.dim_proj = dim_proj
         self.r_reps = r_reps
+        self.center = None if center is None else np.asarray(center, dtype=np.float32)
         # Create r_reps independent SimHash projections for robustness
         generator = np.random.default_rng(random_seed)
         self.simhash_projections = [
@@ -159,6 +176,7 @@ class Muvera:
         dim_proj: int = 16,
         r_reps: int = 20,
         random_seed: int = 42,
+        center: NumpyArray | None = None,
     ) -> "Muvera":
         """
         Create a Muvera instance from a multi-vector embedding model.
@@ -180,12 +198,15 @@ class Muvera:
                                     Defaults to 20.
             random_seed (int, optional): Seed for random number generator to ensure
                                          reproducible results. Defaults to 42.
+            center (NumpyArray | None, optional): Vector subtracted from every token vector, see
+                                                  `compute_center`. Defaults to None.
 
         Returns:
             Muvera: A configured MUVERA instance ready to process embeddings from the given model.
 
         Raises:
             ValueError: If dim_proj > model.embedding_size (cannot project to higher dimensionality)
+                        or center has the wrong shape
 
         Example:
             >>> from fastembed import LateInteractionTextEmbedding
@@ -198,6 +219,13 @@ class Muvera:
             >>> # Now use postprocessor with embeddings from the model
             >>> embeddings = np.array(list(model.embed(["sample text"])))
             >>> fde = muvera.process_document(embeddings[0])
+            >>> # Newer models need a center computed from documents of the searched corpus
+            >>> model = LateInteractionTextEmbedding("answerdotai/answerai-colbert-small-v1")
+            >>> documents = list(model.embed(["first document", "second document"]))
+            >>> muvera = Muvera.from_multivector_model(
+            ...     model=model,
+            ...     center=Muvera.compute_center(documents)
+            ... )
         """
         return cls(
             dim=model.embedding_size,
@@ -205,7 +233,35 @@ class Muvera:
             dim_proj=dim_proj,
             r_reps=r_reps,
             random_seed=random_seed,
+            center=center,
         )
+
+    @staticmethod
+    def compute_center(multivectors: Iterable[NumpyArray]) -> NumpyArray:
+        """
+        Compute the mean token vector over document multi-vectors.
+
+        Use documents of the corpus being searched; a few hundred of them are enough. The mean is
+        taken over all tokens, so longer documents weigh more.
+
+        Args:
+            multivectors (Iterable[NumpyArray]): Document multi-vectors of shape (n_tokens, dim)
+
+        Returns:
+            NumpyArray: Mean token vector of shape (dim,)
+
+        Raises:
+            ValueError: If there are no token vectors
+        """
+        total: np.ndarray | None = None
+        count = 0
+        for vectors in multivectors:
+            token_sum = np.asarray(vectors, dtype=np.float64).sum(axis=0)
+            total = token_sum if total is None else total + token_sum
+            count += len(vectors)
+        if total is None or count == 0:
+            raise ValueError("Cannot compute a center without token vectors")
+        return (total / count).astype(np.float32)
 
     def _get_output_dimension(self) -> int:
         """
@@ -297,6 +353,8 @@ class Muvera:
 
         if len(vectors) == 0:
             raise ValueError("Cannot encode an empty multivector")
+        if self.center is not None:
+            vectors = vectors - self.center
 
         # Store results from each random projection
         output_vectors = []

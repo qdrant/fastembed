@@ -88,3 +88,39 @@ def test_muvera_accumulates_interleaved_clusters():
     np.testing.assert_array_equal(
         muvera.process_document(vectors).reshape(4, 2), [[5, 6], [3, 4], [3, 4], [3, 4]]
     )
+
+
+def test_muvera_center_equals_encoding_shifted_vectors():
+    model = LateInteractionTextEmbedding("colbert-ir/colbertv2.0", lazy_load=True)
+    rng = np.random.default_rng(0)
+    vectors = rng.standard_normal((30, DIM)).astype(np.float32)
+    center = rng.standard_normal(DIM).astype(np.float32)
+    plain = Muvera(dim=DIM)
+
+    for centered in (
+        Muvera(dim=DIM, center=center),
+        Muvera.from_multivector_model(model, center=center),
+    ):
+        np.testing.assert_array_equal(
+            centered.process_document(vectors), plain.process_document(vectors - center)
+        )
+        np.testing.assert_array_equal(
+            centered.process_query(vectors), plain.process_query(vectors - center)
+        )
+
+
+def test_muvera_center_wrong_shape_raises_value_error():
+    with pytest.raises(ValueError, match="center of shape"):
+        Muvera(dim=4, k_sim=2, dim_proj=2, center=np.zeros(3))
+    with pytest.raises(ValueError, match="center of shape"):
+        Muvera(dim=4, k_sim=2, dim_proj=2, center=np.zeros((1, 4)))
+
+
+def test_muvera_compute_center():
+    rng = np.random.default_rng(0)
+    multivectors = [rng.standard_normal((n, 8)) for n in (3, 10, 1)]
+    center = Muvera.compute_center(iter(multivectors))
+    assert center.dtype == np.float32
+    np.testing.assert_allclose(center, np.concatenate(multivectors).mean(axis=0), rtol=1e-6)
+    with pytest.raises(ValueError, match="without token vectors"):
+        Muvera.compute_center([])
