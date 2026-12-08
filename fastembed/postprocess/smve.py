@@ -152,8 +152,9 @@ class SMVE:
         """
         Compute the mean token vector over document multi-vectors.
 
-        A sample of a few thousand documents from the corpus is enough. The mean is taken over
-        all tokens, so longer documents weigh more.
+        Take the documents from the corpus that will be searched: a sample of a few hundred is
+        enough, while a center from another corpus loses part of the recall. The mean is taken
+        over all tokens, so longer documents weigh more.
 
         Args:
             multivectors (Iterable[NumpyArray]): Document multi-vectors of shape (n_tokens, dim)
