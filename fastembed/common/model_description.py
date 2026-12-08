@@ -35,7 +35,7 @@ class BaseModelDescription:
     license: str
     size_in_GB: float
     additional_files: list[str] = field(default_factory=list)
-    coreml: CoreMLModel | None = None
+    coreml: CoreMLModel | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)

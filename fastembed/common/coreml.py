@@ -327,8 +327,7 @@ class CoreMLMixin(OnnxModel[T], ModelManagement[D]):
             max_length=(tokenizer.truncation or {}).get("max_length") if tokenizer else None,
             lengths=self._coreml_lengths,
             cpu_max_tokens=cpu_max_tokens,
-            # releases the CPU session's memory after each call, as without CoreML
-            cpu_run=super()._run_model_with_shrinkage,
+            cpu_run=self._run_cpu_and_shrink,
             item_shape=self._coreml_item_shape(),
         )
         if not self.lazy_load:
@@ -364,6 +363,14 @@ class CoreMLMixin(OnnxModel[T], ModelManagement[D]):
     ) -> list[Any]:
         if self._coreml_runner is not None:
             return self._coreml_runner.run(onnx_input, output_names)
+        return super()._run_model_with_shrinkage(output_names, onnx_input)
+
+    def _run_cpu_and_shrink(
+        self, output_names: list[str] | None, onnx_input: dict[str, Any]
+    ) -> list[Any]:
+        # releases the CPU session's memory after each run: the window's last batch, which would
+        # otherwise release it, may run on CoreML
+        self._run_state().defer_shrinkage = False
         return super()._run_model_with_shrinkage(output_names, onnx_input)
 
     def _batch_chunks(self) -> tuple[int, int]:
