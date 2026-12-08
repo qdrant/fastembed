@@ -1,39 +1,92 @@
 from collections.abc import Iterable
+from typing import Any
 
 import numpy as np
+import onnxruntime as ort
 
+from fastembed.common.onnx_model import default_intra_op_threads
 from fastembed.common.types import NumpyArray
 from fastembed.postprocess.muvera import MultiVectorModel
 from fastembed.sparse.sparse_embedding_base import SparseEmbedding
 
-BLOCK_SIZE = 64
-# Bounds the (tokens, width) projection buffer: 256 x 65536 float32 = 64 MiB
+# Bounds the (tokens, width) projection buffer, which onnxruntime keeps between calls:
+# 256 x 65536 float32 = 64 MiB
 TOKEN_CHUNK_SIZE = 256
 
 
-def top_k_per_row(projections: np.ndarray, k: int) -> tuple[np.ndarray, np.ndarray]:
-    """Exact top-k indices and values of each row, in no particular order.
+def _varint(value: int) -> bytes:
+    out = bytearray()
+    while value > 0x7F:
+        out.append(value & 0x7F | 0x80)
+        value >>= 7
+    out.append(value)
+    return bytes(out)
 
-    Picks the k blocks with the largest maxima first and then the top k inside them. Each of the
-    top k values is the maximum of its block or shares a block with a larger one, so at most k
-    blocks hold them all, and those blocks have the k largest maxima.
+
+def _proto(fields: list[tuple[int, int | str | bytes]]) -> bytes:
+    """Serialize a protobuf message given as (field number, value) pairs.
+
+    Ints (non-negative) are written as varints, strings and nested messages length-delimited.
     """
-    n, width = projections.shape
-    num_blocks = width // BLOCK_SIZE
-    if width % BLOCK_SIZE or num_blocks <= k:
-        indices = np.argpartition(projections, width - k, axis=1)[:, width - k :]
-        return indices, np.take_along_axis(projections, indices, axis=1)
+    out = bytearray()
+    for number, value in fields:
+        if isinstance(value, int):
+            out += _varint(number << 3) + _varint(value)
+        else:
+            data = value.encode() if isinstance(value, str) else value
+            out += _varint(number << 3 | 2) + _varint(len(data)) + data
+    return bytes(out)
 
-    blocks = projections.reshape(n, num_blocks, BLOCK_SIZE)
-    top_blocks = np.argpartition(blocks.max(axis=2), num_blocks - k, axis=1)[:, num_blocks - k :]
-    candidates = np.take_along_axis(blocks, top_blocks[:, :, None], axis=1).reshape(n, -1)
-    local = np.argpartition(candidates, candidates.shape[1] - k, axis=1)[:, -k:]
-    values = np.take_along_axis(candidates, local, axis=1)
-    indices = (
-        np.take_along_axis(top_blocks, local // BLOCK_SIZE, axis=1) * BLOCK_SIZE
-        + local % BLOCK_SIZE
+
+def _tensor_info(name: str, elem_type: int, dims: list[int | str]) -> bytes:
+    # ValueInfoProto(name, TypeProto(tensor_type(elem_type, TensorShapeProto(dim...))))
+    shape = _proto([(1, _proto([(2 if isinstance(dim, str) else 1, dim)])) for dim in dims])
+    return _proto([(1, name), (2, _proto([(1, _proto([(1, elem_type), (2, shape)]))]))])
+
+
+def top_k_projections_model() -> bytes:
+    """ONNX model taking tokens (n, dim), anchors (dim, width) and k (1,), returning the k largest
+    values of tokens @ anchors in each row and their column indices, in no particular order.
+
+    Serialized by hand, since fastembed does not depend on the onnx package. The field numbers are
+    those of https://github.com/onnx/onnx/blob/main/onnx/onnx.proto
+    """
+    float_type, int64_type, int_attribute = 1, 7, 2  # TensorProto.FLOAT, INT64, AttributeProto.INT
+    matmul = _proto([(1, "tokens"), (1, "anchors"), (2, "projections"), (4, "MatMul")])
+    top_k = _proto(
+        [
+            (1, "projections"),
+            (1, "k"),
+            (2, "values"),
+            (2, "indices"),
+            (4, "TopK"),
+            (5, _proto([(1, "axis"), (3, 1), (20, int_attribute)])),
+            (5, _proto([(1, "sorted"), (3, 0), (20, int_attribute)])),
+        ]
     )
-    return indices, values
+    graph = _proto(
+        [
+            (1, matmul),
+            (1, top_k),
+            (2, "smve"),
+            (11, _tensor_info("tokens", float_type, ["tokens", "dim"])),
+            (11, _tensor_info("anchors", float_type, ["dim", "width"])),
+            (11, _tensor_info("k", int64_type, [1])),
+            (12, _tensor_info("values", float_type, ["tokens", "k"])),
+            (12, _tensor_info("indices", int64_type, ["tokens", "k"])),
+        ]
+    )
+    # ModelProto: IR version 7, the graph, opset 11 of the default domain
+    return _proto([(1, 7), (7, graph), (8, _proto([(2, 11)]))])
+
+
+def _top_k_session(threads: int | None) -> ort.InferenceSession:
+    options = ort.SessionOptions()
+    if threads is not None:
+        options.intra_op_num_threads = threads
+    return ort.InferenceSession(
+        top_k_projections_model(), options, providers=["CPUExecutionProvider"]
+    )
 
 
 class SMVE:
@@ -66,6 +119,8 @@ class SMVE:
         k (int): Number of non-zero values kept per token
         center (NumpyArray | None): Vector subtracted from every token vector before projecting
         anchors (np.ndarray): Random unit anchor vectors of shape (dim, width)
+        threads (int | None): Number of threads of the onnxruntime session that projects the
+            tokens and picks the top k
     """
 
     def __init__(
@@ -75,6 +130,7 @@ class SMVE:
         k: int = 32,
         center: NumpyArray | None = None,
         random_seed: int = 42,
+        threads: int | None = None,
     ):
         """
         Initialize SMVE with random anchors.
@@ -90,6 +146,8 @@ class SMVE:
                 Defaults to None (no centering).
             random_seed (int, optional): Seed for the random anchors. Queries and documents must
                 be encoded with the same seed. Defaults to 42.
+            threads (int | None, optional): Number of threads used to project the tokens and pick
+                the top k. Defaults to None, the same number as fastembed's models use.
 
         Raises:
             ValueError: If k is not in [1, width] or center has the wrong shape
@@ -106,6 +164,19 @@ class SMVE:
         generator = np.random.default_rng(random_seed)
         anchors = generator.standard_normal((dim, width)).astype(np.float32)
         self.anchors = anchors / np.linalg.norm(anchors, axis=0, keepdims=True)
+        self.threads = threads if threads is not None else default_intra_op_threads()
+        self._session = _top_k_session(self.threads)
+        self._k = np.array([k], dtype=np.int64)
+
+    def __getstate__(self) -> dict[str, Any]:
+        # onnxruntime sessions cannot be pickled, the session is rebuilt on unpickling
+        state = self.__dict__.copy()
+        del state["_session"]
+        return state
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.__dict__.update(state)
+        self._session = _top_k_session(self.threads)
 
     @classmethod
     def from_multivector_model(
@@ -115,6 +186,7 @@ class SMVE:
         k: int = 32,
         center: NumpyArray | None = None,
         random_seed: int = 42,
+        threads: int | None = None,
     ) -> "SMVE":
         """
         Create an SMVE instance for the token vectors of a multi-vector embedding model.
@@ -127,6 +199,8 @@ class SMVE:
             center (NumpyArray | None, optional): Vector subtracted from every token vector, see
                 `compute_center`. Defaults to None.
             random_seed (int, optional): Seed for the random anchors. Defaults to 42.
+            threads (int | None, optional): Number of threads used to project the tokens and pick
+                the top k. Defaults to None, the same number as fastembed's models use.
 
         Returns:
             SMVE: An instance ready to encode the model's embeddings
@@ -145,6 +219,7 @@ class SMVE:
             k=k,
             center=center,
             random_seed=random_seed,
+            threads=threads,
         )
 
     @staticmethod
@@ -240,8 +315,14 @@ class SMVE:
         sums = np.zeros(self.width, dtype=np.float64)
         counts = np.zeros(self.width, dtype=np.int64)
         for start in range(0, len(vectors), TOKEN_CHUNK_SIZE):
-            projections = vectors[start : start + TOKEN_CHUNK_SIZE] @ self.anchors
-            indices, values = top_k_per_row(projections, self.k)
+            values, indices = self._session.run(
+                None,
+                {
+                    "tokens": vectors[start : start + TOKEN_CHUNK_SIZE],
+                    "anchors": self.anchors,
+                    "k": self._k,
+                },
+            )
             sums += np.bincount(indices.ravel(), weights=values.ravel(), minlength=self.width)
             counts += np.bincount(indices.ravel(), minlength=self.width)
 

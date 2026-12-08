@@ -6,7 +6,7 @@ import pytest
 from fastembed import LateInteractionTextEmbedding
 from fastembed.postprocess import SMVE, Muvera
 from fastembed.postprocess.muvera import MAX_HAMMING_DISTANCE, hamming_distance_matrix
-from fastembed.postprocess.smve import TOKEN_CHUNK_SIZE, top_k_per_row
+from fastembed.postprocess.smve import TOKEN_CHUNK_SIZE
 
 CANONICAL_VALUES = [-2.61810007e-04, 1.89005750e00, -2.32070747e00]
 CANONICAL_QUERY_VALUES = [
@@ -170,10 +170,7 @@ def test_smve_canonical_values():
         np.testing.assert_allclose(query.values[positions], SMVE_CANONICAL_QUERY_VALUES, rtol=1e-5)
 
 
-@pytest.mark.parametrize(
-    "width,k",
-    [(128, 2), (256, 4), (1000, 8), (2048, 8), (4096, 32)],  # fallback and blocked top-k paths
-)
+@pytest.mark.parametrize("width,k", [(128, 2), (256, 4), (1000, 8), (2048, 8), (4096, 32)])
 def test_smve_matches_dense_reference(width, k):
     rng = np.random.default_rng(0)
     vectors = rng.standard_normal((TOKEN_CHUNK_SIZE + 44, 16)).astype(np.float32)
@@ -190,16 +187,6 @@ def test_smve_matches_dense_reference(width, k):
             np.testing.assert_allclose(
                 dense, smve_reference(shifted, smve.anchors, k, is_query), rtol=1e-5, atol=1e-6
             )
-
-
-@pytest.mark.parametrize("k", [1, 7, 64, 127])
-def test_top_k_per_row_is_exact(k):
-    projections = np.random.default_rng(1).standard_normal((50, 8192)).astype(np.float32)
-    indices, values = top_k_per_row(projections, k)
-    expected = np.argsort(-projections, axis=1)[:, :k]
-    for row in range(len(projections)):
-        assert set(indices[row]) == set(expected[row])
-    np.testing.assert_array_equal(values, np.take_along_axis(projections, indices, axis=1))
 
 
 def test_smve_compute_center():
