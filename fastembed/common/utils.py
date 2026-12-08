@@ -100,7 +100,7 @@ def iter_length_sorted_windows(
     window_batches: int = 8,
     max_batch_tokens: int | None = None,
     attention_heads: int | None = None,
-    unbudgeted_length: int = 0,
+    chunks: tuple[int, int] = (1, 0),
 ) -> Iterable[list[tuple[list[int], list[T]]]]:
     """Batch texts of similar length together, sorting within windows of `window_batches` batches.
 
@@ -115,12 +115,14 @@ def iter_length_sorted_windows(
     budget is multiplied by `ATTENTION_HEADS` / `attention_heads`: a model with fewer heads has
     less attention per text (heads x length x length scores), so it batches more texts for the
     same attention work, which onnxruntime's CPU attention, split over texts x heads, needs to keep
-    its threads busy. A single text always makes a batch. Batches whose texts have at most
-    `unbudgeted_length` tokens ignore the budget, e.g. the lengths CoreML runs, padded to 16 rows.
+    its threads busy. A single text always makes a batch. `chunks` is (rows, length): batches of
+    texts up to `length` tokens hold whole chunks of `rows` texts, at least one, e.g. the 16 rows
+    CoreML runs at once and pads smaller batches to.
     """
     if batch_size < 1:
         raise ValueError(f"batch_size must be >= 1, got {batch_size}")
     heads = attention_heads or ATTENTION_HEADS
+    rows, rows_length = chunks
     offset = 0
     for window in iter_batch(texts, batch_size * window_batches):
         lengths = [token_count(text) for text in window]
@@ -130,11 +132,13 @@ def iter_length_sorted_windows(
         while start < len(order):
             size = batch_size
             longest = max(lengths[order[start]], 1)
-            if max_batch_tokens is not None and longest > unbudgeted_length:
+            if max_batch_tokens is not None:
                 budget = max_batch_tokens
                 if longest > ATTENTION_LENGTH:
                     budget = max_batch_tokens * ATTENTION_HEADS // heads
                 size = max(1, min(size, budget // longest))
+                if longest <= rows_length:
+                    size = min(batch_size, max(rows, size - size % rows))
             indices = order[start : start + size]
             batches.append(([offset + i for i in indices], [window[i] for i in indices]))
             start += size

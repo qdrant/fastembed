@@ -212,9 +212,9 @@ class OnnxModel(Generic[T]):
             return self._max_batch_tokens or None
         return MAX_BATCH_TOKENS
 
-    def _unbudgeted_length(self) -> int:
-        """Batches of texts up to this many tokens hold `batch_size` texts despite the budget."""
-        return 0
+    def _batch_chunks(self) -> tuple[int, int]:
+        """(rows, length): batches of texts up to `length` tokens hold whole chunks of `rows`."""
+        return 1, 0
 
     def _resolve_parallel(self, parallel: int | None) -> int | None:
         """The `parallel` to embed with: as requested, or None where worker processes can't help."""

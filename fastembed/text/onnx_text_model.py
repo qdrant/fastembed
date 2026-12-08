@@ -168,7 +168,7 @@ class OnnxTextModel(OnnxModel[T]):
                         self._token_count,
                         max_batch_tokens=self._batch_token_budget(),
                         attention_heads=self._attention_heads,
-                        unbudgeted_length=self._unbudgeted_length(),
+                        chunks=self._batch_chunks(),
                     )
                 )
             )

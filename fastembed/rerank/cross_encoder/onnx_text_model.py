@@ -113,6 +113,7 @@ class OnnxCrossEncoderModel(OnnxModel[float]):
                     lambda doc: self._token_count([(query, doc)]),
                     max_batch_tokens=self._batch_token_budget(),
                     attention_heads=self._attention_heads,
+                    chunks=self._batch_chunks(),
                 )
             )
         )
@@ -132,6 +133,7 @@ class OnnxCrossEncoderModel(OnnxModel[float]):
         extra_session_options: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> Iterable[float]:
+        parallel = self._resolve_parallel(parallel)
         is_small = False
 
         if isinstance(pairs, tuple):
@@ -153,6 +155,7 @@ class OnnxCrossEncoderModel(OnnxModel[float]):
                         lambda pair: self._token_count([pair]),
                         max_batch_tokens=self._batch_token_budget(),
                         attention_heads=self._attention_heads,
+                        chunks=self._batch_chunks(),
                     )
                 )
             )

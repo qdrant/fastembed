@@ -158,3 +158,11 @@ class SparseTextEmbedding(SparseTextEmbeddingBase):
             int: Sum of number of tokens in the texts.
         """
         return self.model.token_count(texts, batch_size=batch_size, **kwargs)
+
+    def warmup(self, lengths: Sequence[int] | None = None) -> None:
+        """Loads the model and, for CoreML, loads `lengths` (all by default) up front, compiling
+        them the first time. Without `lazy_load=True`, the constructor already loads them all.
+
+        `lengths` must be among the model's CoreML lengths, after the model's limit applies.
+        """
+        self.model.warmup(lengths)

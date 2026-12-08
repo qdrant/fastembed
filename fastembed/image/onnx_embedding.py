@@ -2,7 +2,8 @@ from collections.abc import Iterable, Sequence
 from typing import Any
 
 from fastembed.common import ImageInput, OnnxProvider
-from fastembed.common.model_description import DenseModelDescription, ModelSource
+from fastembed.common.coreml import CoreMLMixin
+from fastembed.common.model_description import CoreMLModel, DenseModelDescription, ModelSource
 from fastembed.common.onnx_model import OnnxOutputContext
 from fastembed.common.types import Device, NumpyArray
 from fastembed.common.utils import define_cache_dir, normalize
@@ -18,6 +19,7 @@ supported_onnx_models: list[DenseModelDescription] = [
         size_in_GB=0.34,
         sources=ModelSource(hf="Qdrant/clip-ViT-B-32-vision"),
         model_file="model.onnx",
+        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="Qdrant/resnet50-onnx",
@@ -27,6 +29,7 @@ supported_onnx_models: list[DenseModelDescription] = [
         size_in_GB=0.1,
         sources=ModelSource(hf="Qdrant/resnet50-onnx"),
         model_file="model.onnx",
+        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="Qdrant/Unicom-ViT-B-16",
@@ -36,6 +39,7 @@ supported_onnx_models: list[DenseModelDescription] = [
         size_in_GB=0.82,
         sources=ModelSource(hf="Qdrant/Unicom-ViT-B-16"),
         model_file="model.onnx",
+        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="Qdrant/Unicom-ViT-B-32",
@@ -45,6 +49,7 @@ supported_onnx_models: list[DenseModelDescription] = [
         size_in_GB=0.48,
         sources=ModelSource(hf="Qdrant/Unicom-ViT-B-32"),
         model_file="model.onnx",
+        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="jinaai/jina-clip-v1",
@@ -58,7 +63,9 @@ supported_onnx_models: list[DenseModelDescription] = [
 ]
 
 
-class OnnxImageEmbedding(ImageEmbeddingBase, OnnxImageModel[NumpyArray]):
+class OnnxImageEmbedding(
+    CoreMLMixin[NumpyArray, DenseModelDescription], ImageEmbeddingBase, OnnxImageModel[NumpyArray]
+):
     def __init__(
         self,
         model_name: str,
@@ -120,6 +127,7 @@ class OnnxImageEmbedding(ImageEmbeddingBase, OnnxImageModel[NumpyArray]):
             local_files_only=self._local_files_only,
             specific_model_path=self._specific_model_path,
         )
+        self._init_coreml(kwargs.get("coreml_lengths"))
 
         if not self.lazy_load:
             self.load_onnx_model()
@@ -128,6 +136,9 @@ class OnnxImageEmbedding(ImageEmbeddingBase, OnnxImageModel[NumpyArray]):
         """
         Load the onnx model.
         """
+        if self._coreml_dir is not None:
+            self._load_coreml_model()
+            return
         self._load_onnx_model(
             model_dir=self._model_dir,
             model_file=self.model_description.model_file,
