@@ -3,8 +3,10 @@ import gzip
 import json
 import os
 import shutil
+import stat
 import tarfile
 import tempfile
+import threading
 import time
 import warnings
 from copy import deepcopy
@@ -30,6 +32,7 @@ from fastembed.common.onnx_external_data import link_external_data
 T = TypeVar("T", bound=BaseModelDescription)
 
 _DOWNLOAD_CHUNK_SIZE = 256 * 1024
+_UMASK_LOCK = threading.Lock()
 
 
 def _hf_transport_errors() -> tuple[type[Exception], ...]:
@@ -304,11 +307,31 @@ class ModelManagement(Generic[T]):
                         }
             return meta
 
+        def _resolve_metadata_mode(dest_path: Path) -> int | None:
+            if os.name == "nt":
+                return None
+            try:
+                return stat.S_IMODE(dest_path.stat().st_mode)
+            except FileNotFoundError:
+                pass
+            try:
+                for line in Path("/proc/self/status").read_text(encoding="utf-8").splitlines():
+                    if line.startswith("Umask:"):
+                        return 0o666 & ~int(line.split(":", 1)[1].strip(), 8)
+            except (OSError, ValueError):
+                pass
+            with _UMASK_LOCK:
+                current_umask = os.umask(0o077)
+                os.umask(current_umask)
+            return 0o666 & ~current_umask
+
         def _save_file_metadata(model_dir: Path, meta: dict[str, dict[str, int | str]]) -> None:
             tmp_path: str | None = None
+            dest_path = model_dir / cls.METADATA_FILE
             try:
                 if not model_dir.exists():
                     model_dir.mkdir(parents=True, exist_ok=True)
+                target_mode = _resolve_metadata_mode(dest_path)
                 with tempfile.NamedTemporaryFile(
                     mode="w",
                     dir=model_dir,
@@ -319,7 +342,9 @@ class ModelManagement(Generic[T]):
                 ) as tmp_file:
                     tmp_path = tmp_file.name
                     json.dump(meta, tmp_file)
-                os.replace(tmp_path, model_dir / cls.METADATA_FILE)
+                if target_mode is not None:
+                    os.chmod(tmp_path, target_mode)
+                os.replace(tmp_path, dest_path)
             except (OSError, ValueError) as e:
                 if tmp_path is not None:
                     try:
@@ -722,16 +747,25 @@ class ModelManagement(Generic[T]):
                     )
                 )
                 probe_dirs = [
-                    Path(cache_dir) / repo_folder_name(repo_id=hf_source, repo_type="model")
+                    (
+                        Path(cache_dir) / repo_folder_name(repo_id=hf_source, repo_type="model")
+                    ).resolve()
                 ]
                 legacy_source = cls._find_legacy_cased_source(cache_dir, hf_source)
                 if legacy_source is not None:
                     probe_dirs.append(
-                        Path(cache_dir)
-                        / repo_folder_name(repo_id=legacy_source, repo_type="model")
+                        (
+                            Path(cache_dir)
+                            / repo_folder_name(repo_id=legacy_source, repo_type="model")
+                        ).resolve()
                     )
+                resolved_probe_path = resolved_path.resolve()
                 matched_dir = next(
-                    (d for d in probe_dirs if resolved_path == d or d in resolved_path.parents),
+                    (
+                        d
+                        for d in probe_dirs
+                        if resolved_probe_path == d or d in resolved_probe_path.parents
+                    ),
                     probe_dirs[0],
                 )
                 probe_metadata = matched_dir / cls.METADATA_FILE

@@ -9,6 +9,8 @@ repo-relative path, not the bare filename.
 """
 
 import json
+import os
+import stat
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -16,6 +18,7 @@ from unittest.mock import Mock, call
 
 import pytest
 from huggingface_hub.hf_api import RepoFile
+from huggingface_hub.utils import LocalEntryNotFoundError
 
 from fastembed.common import model_management
 from fastembed.common.model_description import BaseModelDescription, ModelSource
@@ -270,3 +273,95 @@ def test_download_model_repairs_corrupt_metadata_and_files_when_online(
         model, cache_dir=str(tmp_path), local_files_only=True
     )
     assert result_offline == snapshot
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits are not supported on Windows")
+def test_save_metadata_preserves_existing_permissions_and_uses_umask(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    repo_dir = tmp_path / "models--qdrant--fake-onnx"
+    snapshot = repo_dir / "snapshots" / "rev"
+    snapshot.mkdir(parents=True)
+    model_file = snapshot / "model.onnx"
+    model_file.write_bytes(b"weights")
+    metadata_file = repo_dir / ModelManagement.METADATA_FILE
+
+    hub_file = RepoFile(path="model.onnx", size=len(b"weights"), oid="oid1")
+    monkeypatch.setattr(model_management, "snapshot_download", lambda **kwargs: str(snapshot))
+    monkeypatch.setattr(model_management, "list_repo_tree", lambda *a, **kw: [hub_file])
+    monkeypatch.setattr(
+        model_management, "model_info", lambda *a, **kw: SimpleNamespace(sha="rev")
+    )
+
+    prev_umask = os.umask(0o022)
+    try:
+        ModelManagement.download_files_from_huggingface(
+            "qdrant/fake-onnx",
+            cache_dir=str(tmp_path),
+            extra_patterns=["model.onnx"],
+            local_files_only=False,
+        )
+        assert stat.S_IMODE(metadata_file.stat().st_mode) == 0o644
+    finally:
+        os.umask(prev_umask)
+
+    os.chmod(metadata_file, 0o640)
+    ModelManagement.download_files_from_huggingface(
+        "qdrant/fake-onnx",
+        cache_dir=str(tmp_path),
+        extra_patterns=["model.onnx"],
+        force_download=True,
+        local_files_only=False,
+    )
+    assert stat.S_IMODE(metadata_file.stat().st_mode) == 0o640
+
+
+def test_download_model_relative_cache_dir_matches_legacy_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    rel_cache = Path("rel_cache")
+    canonical_dir = rel_cache / "models--qdrant--Fake-Onnx"
+    canonical_dir.mkdir(parents=True)
+    legacy_repo = rel_cache / "models--qdrant--fake-onnx"
+    if legacy_repo.exists():
+        pytest.skip("Case-sensitive cache directories require a case-sensitive filesystem")
+    (canonical_dir / ModelManagement.METADATA_FILE).write_text("{truncated")
+
+    legacy_snapshot = legacy_repo / "snapshots" / "rev"
+    legacy_snapshot.mkdir(parents=True)
+    (legacy_snapshot / "model.onnx").write_bytes(b"weights")
+    (legacy_repo / ModelManagement.METADATA_FILE).write_text(
+        json.dumps(
+            {str(Path("snapshots/rev/model.onnx")): {"size": len(b"weights"), "blob_id": "oid1"}}
+        )
+    )
+
+    model = BaseModelDescription(
+        model="qdrant/Fake-Onnx",
+        sources=ModelSource(hf="qdrant/Fake-Onnx"),
+        model_file="model.onnx",
+        description="Test fixture",
+        license="Apache-2.0",
+        size_in_GB=0.0,
+    )
+
+    def fake_snapshot_download(**kwargs: Any) -> str:
+        if kwargs.get("repo_id") == "qdrant/Fake-Onnx":
+            raise LocalEntryNotFoundError("canonical cache missing")
+        return str(legacy_snapshot.resolve())
+
+    def fail_hub(*a: Any, **kw: Any) -> Any:
+        raise AssertionError("online Hub call should not run when legacy cache is valid")
+
+    monkeypatch.setattr(model_management, "snapshot_download", fake_snapshot_download)
+    monkeypatch.setattr(model_management, "model_info", fail_hub)
+    monkeypatch.setattr(model_management, "list_repo_tree", fail_hub)
+
+    result = ModelManagement.download_model(
+        model, cache_dir=str(rel_cache), local_files_only=False
+    )
+    assert result == legacy_snapshot.resolve()
