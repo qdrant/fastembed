@@ -67,6 +67,7 @@ class CoreMLRunner:
         self.options = options
         self.inputs = cpu_session.get_inputs()
         self.sessions: dict[int, ort.InferenceSession] = {}
+        self._warmed_lengths: set[int] = set()
         self._sessions_lock = threading.Lock()
         # False once the cache couldn't be written, e.g. a read-only cache_dir
         self._cache_writable = True
@@ -132,13 +133,23 @@ class CoreMLRunner:
                     self.sessions[length] = self._create_session(length)
         return self.sessions[length]
 
+    def _run_session(
+        self, length: int, output_names: list[str] | None, feed: dict[str, NumpyArray]
+    ) -> list[NumpyArray]:
+        outputs = self.session(length).run(output_names, feed)
+        # CoreML finishes compiling on the first successful run.
+        self._warmed_lengths.add(length)
+        return outputs
+
     def warmup(self, lengths: Sequence[int] | None = None) -> None:
-        """Loads `lengths` that aren't loaded yet, all by default, running one batch each:
+        """Warms up `lengths` that haven't run yet, all by default, running one batch each:
         CoreML finishes compiling for the device on the first run."""
         lengths = lengths or self.lengths
         if unknown := [length for length in lengths if length not in self.lengths]:
             raise ValueError(f"{unknown} aren't among the CoreML lengths {self.lengths}")
-        pending = [length for length in dict.fromkeys(lengths) if length not in self.sessions]
+        pending = [
+            length for length in dict.fromkeys(lengths) if length not in self._warmed_lengths
+        ]
         for number, length in enumerate(pending, 1):
             start = time.perf_counter()
             feed = {
@@ -149,7 +160,7 @@ class CoreMLRunner:
                 )
                 for model_input in self.inputs
             }
-            self.session(length).run(None, feed)
+            self._run_session(length, None, feed)
             logger.info(
                 f"Loaded CoreML length {length} in {time.perf_counter() - start:.1f} s, "
                 f"{len(pending) - number} left"
@@ -175,11 +186,13 @@ class CoreMLRunner:
             return self._run_cpu(chunk, output_names)
 
         feed = {
-            name: np.pad(value[:, :used], ((0, COREML_ROWS - rows), (0, length - used)))
+            name: cast(
+                NumpyArray, np.pad(value[:, :used], ((0, COREML_ROWS - rows), (0, length - used)))
+            )
             for name, value in chunk.items()
         }
         outputs = []
-        for output in self.session(length).run(output_names, feed):
+        for output in self._run_session(length, output_names, feed):
             output = output[:rows]
             if output.ndim >= 3 and output.shape[1] == length:  # per token
                 restored = np.zeros((rows, width, *output.shape[2:]), dtype=output.dtype)
