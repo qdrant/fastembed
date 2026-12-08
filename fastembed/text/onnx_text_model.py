@@ -165,7 +165,7 @@ class OnnxTextModel(OnnxModel[T]):
                     iter_length_sorted_windows(
                         documents,
                         batch_size,
-                        self._token_count,
+                        self._batch_input_length,
                         max_batch_tokens=self._batch_token_budget(),
                         attention_heads=self._attention_heads,
                         unbudgeted_length=self._unbudgeted_length(),
@@ -205,7 +205,7 @@ class OnnxTextModel(OnnxModel[T]):
                 for indices, batch in iter_length_sorted_batches(
                     documents,
                     batch_size,
-                    self._token_count,
+                    self._batch_input_length,
                     max_batch_tokens=max_batch_tokens,
                     attention_heads=self._attention_heads,
                 ):
@@ -216,6 +216,12 @@ class OnnxTextModel(OnnxModel[T]):
                 (batch_indices.popleft(), self._post_process_onnx_output(output, **kwargs))
                 for output in pool.ordered_map(batches(), **params)
             )
+
+    def _batch_input_length(self, text: str) -> int:
+        """Count input positions for batching, including padding required by the tokenizer."""
+        self._ensure_tokenizer()
+        assert self.tokenizer is not None
+        return len(self.tokenizer.encode(text).ids)
 
     def _token_count(self, texts: str | Iterable[str], batch_size: int = 1024, **_: Any) -> int:
         self._ensure_tokenizer()
