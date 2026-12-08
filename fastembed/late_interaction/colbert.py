@@ -13,7 +13,10 @@ from fastembed.common.utils import define_cache_dir, iter_batch, normalize
 from fastembed.late_interaction.late_interaction_embedding_base import (
     LateInteractionTextEmbeddingBase,
 )
-from fastembed.late_interaction.token_pooling import pool_tokens_hierarchical
+from fastembed.late_interaction.token_pooling import (
+    pool_tokens_by_similarity,
+    pool_tokens_hierarchical,
+)
 from fastembed.text.onnx_text_model import OnnxTextModel, TextEmbeddingWorker
 from fastembed.common.model_description import DenseModelDescription, ModelSource
 
@@ -54,9 +57,26 @@ class Colbert(LateInteractionTextEmbeddingBase, OnnxTextModel[NumpyArray]):
     POOLING_PROTECTED_TOKENS = 2
 
     def _pool_if_requested(self, embedding: NumpyArray, is_doc: bool, **kwargs: Any) -> NumpyArray:
-        """Pool a document's token embeddings if `pool_factor` > 1 is passed. Queries are never pooled."""
+        """Pool a document's token embeddings, if one of the pooling options is passed.
+
+        Two options, not to be combined:
+            pool_factor (int): keep about `1 / pool_factor` of the vectors, whatever the text.
+            pool_threshold (float): merge the tokens that are at least this cosine similar
+                (in (0, 1]), so the number of vectors kept depends on the text.
+
+        Queries are never pooled.
+        """
         pool_factor: int = kwargs.get("pool_factor", 1)
-        if not is_doc or pool_factor <= 1:
+        pool_threshold: float | None = kwargs.get("pool_threshold")
+        if pool_threshold is not None and pool_factor > 1:
+            raise ValueError("Pass either pool_factor or pool_threshold, not both")
+        if not is_doc:
+            return embedding
+        if pool_threshold is not None:
+            return pool_tokens_by_similarity(
+                embedding, pool_threshold, self.POOLING_PROTECTED_TOKENS
+            )
+        if pool_factor <= 1:
             return embedding
         return pool_tokens_hierarchical(embedding, pool_factor, self.POOLING_PROTECTED_TOKENS)
 

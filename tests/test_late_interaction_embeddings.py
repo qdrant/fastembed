@@ -489,3 +489,45 @@ def test_pool_factor_parallel(model_cache, model_name: str) -> None:
         for expected, actual in zip(single, parallel):
             assert expected.shape == actual.shape
             np.testing.assert_allclose(actual, expected, atol=1e-4)
+
+
+@pytest.mark.parametrize("model_name", ["answerdotai/answerai-colbert-small-v1"])
+def test_pool_threshold(model_cache, model_name: str) -> None:
+    text = (
+        "Late interaction models keep one vector per token, so an index grows with the length "
+        "of every document. Pooling similar token vectors together shrinks that index."
+    )
+    with model_cache(model_name) as model:
+        (plain,) = list(model.passage_embed([text]))
+        (loose,) = list(model.passage_embed([text], pool_threshold=0.8))
+        (strict,) = list(model.passage_embed([text], pool_threshold=0.99))
+        protected = model.model.POOLING_PROTECTED_TOKENS
+
+        assert loose.shape[1] == plain.shape[1]
+        assert loose.shape[0] < plain.shape[0]
+        # a higher bar merges less
+        assert loose.shape[0] <= strict.shape[0] <= plain.shape[0]
+        np.testing.assert_allclose(loose[:protected], plain[:protected])
+
+        # queries are never pooled
+        (query,) = list(model.query_embed("what is token pooling?"))
+        (query_pooled,) = list(model.query_embed("what is token pooling?", pool_threshold=0.8))
+        np.testing.assert_array_equal(query, query_pooled)
+
+        with pytest.raises(ValueError):
+            list(model.passage_embed([text], pool_factor=2, pool_threshold=0.9))
+
+
+@pytest.mark.parametrize("model_name", ["answerdotai/answerai-colbert-small-v1"])
+def test_pool_threshold_parallel(model_cache, model_name: str) -> None:
+    texts = [
+        f"Document number {i}, with enough words to be pooled into fewer vectors."
+        for i in range(4)
+    ]
+    with model_cache(model_name) as model:
+        single = list(model.embed(texts, pool_threshold=0.8))
+        parallel = list(model.embed(texts, pool_threshold=0.8, parallel=2))
+        assert len(single) == len(parallel) == len(texts)
+        for expected, actual in zip(single, parallel):
+            assert expected.shape == actual.shape
+            np.testing.assert_allclose(actual, expected, atol=1e-4)

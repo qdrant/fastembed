@@ -140,6 +140,13 @@ class LateInteractionTextEmbedding(LateInteractionTextEmbeddingBase):
                 If > 1, data-parallel encoding will be used, recommended for offline encoding of large datasets.
                 If 0, use all available cores.
                 If None, don't use data-parallel processing, use default onnxruntime threading instead.
+            **kwargs: Passed to the model. Models that support token pooling (ColBERT, LateOn) take
+                one of these, which shrink the number of vectors per document. Queries are never
+                pooled.
+                pool_factor (int): Keep about 1 / pool_factor of the vectors, whatever the text.
+                pool_threshold (float): Merge the tokens that are at least this cosine similar,
+                    a value in (0, 1]. A repetitive text shrinks more than a varied one.
+                Do not pass both.
 
         Returns:
             List of embeddings, one per document

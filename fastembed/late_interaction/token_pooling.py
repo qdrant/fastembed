@@ -1,6 +1,7 @@
 from typing import cast
 
 import numpy as np
+import numpy.typing as npt
 
 from fastembed.common.types import NumpyArray
 
@@ -109,3 +110,95 @@ def pool_tokens_hierarchical(
     groups = ward_groups(distance, n_clusters=n_clusters)
     pooled: list[NumpyArray] = [np.mean(rest[g], axis=0) for g in groups]
     return cast(NumpyArray, np.concatenate((protected, np.stack(pooled))))
+
+
+def similarity_groups(similarity: NumpyArray, threshold: float) -> list[list[int]]:
+    """Group rows so that every two rows of a group are at least `threshold` similar.
+
+    Complete-linkage clustering cut at `threshold`. It stays fast because rows with no partner
+    above the threshold are set aside early, and all mutually closest pairs merge in one round.
+
+    Args:
+        similarity (NumpyArray): Pairwise similarities, shape (n, n).
+        threshold (float): Smallest similarity that allows two groups to merge.
+
+    Returns:
+        list[list[int]]: Sorted row indices per group, groups ordered by their first index.
+    """
+    n = similarity.shape[0]
+    # working copy, one row and column per group still in play. `ids[r]` names the group of row r
+    sim: npt.NDArray[np.float64] = np.array(similarity, dtype=np.float64)
+    np.fill_diagonal(sim, -np.inf)
+    ids: list[int] = list(range(n))
+    members: dict[int, list[int]] = {i: [i] for i in range(n)}
+    final: list[list[int]] = []
+
+    while ids:
+        # 1. Set aside the groups with no partner at or above the threshold: they are done
+        has_partner: npt.NDArray[np.bool_] = sim.max(axis=1) >= threshold
+        if not has_partner.all():
+            final.extend(members.pop(i) for i, ok in zip(ids, has_partner.tolist()) if not ok)
+            ids = [i for i, ok in zip(ids, has_partner.tolist()) if ok]
+            sim = sim[np.ix_(has_partner, has_partner)]
+            if not ids:
+                break
+
+        # 2. Pick the pairs that are each other's most similar group. Ties go to the lowest index,
+        # which guarantees there is always one: follow "most similar group" from a row of the best
+        # pair, and its index keeps going down, so the walk ends on two groups pointing at each other
+        nearest: npt.NDArray[np.int64] = sim.argmax(axis=1)
+        rows: npt.NDArray[np.int64] = np.arange(len(ids))
+        keep: npt.NDArray[np.int64] = rows[(nearest[nearest] == rows) & (rows < nearest)]
+        drop: npt.NDArray[np.int64] = nearest[keep]
+
+        # 3. Merge: `keep` absorbs `drop`. In complete linkage the merged group is as similar to
+        # another group as the lower of its parts, so take the lower of the two rows and columns
+        for a, b in zip(keep.tolist(), drop.tolist()):
+            members[ids[int(a)]] += members.pop(ids[int(b)])
+        sim[keep] = np.minimum(sim[keep], sim[drop])
+        sim[:, keep] = np.minimum(sim[:, keep], sim[:, drop])
+        remaining: npt.NDArray[np.bool_] = np.ones(len(ids), dtype=np.bool_)
+        remaining[drop] = False
+        sim = sim[np.ix_(remaining, remaining)]
+        ids = [i for i, ok in zip(ids, remaining.tolist()) if ok]
+
+    return sorted((sorted(m) for m in final), key=lambda m: m[0])
+
+
+def pool_tokens_by_similarity(
+    embeddings: NumpyArray, threshold: float, protected_tokens: int
+) -> NumpyArray:
+    """Pool the token vectors of one document: merge tokens that are alike, then average them.
+
+    Where `pool_tokens_hierarchical` keeps a fixed share of the vectors, this keeps as many as the
+    document needs: a repetitive text shrinks a lot, a varied one hardly at all. Every two tokens
+    averaged together have a cosine similarity of at least `threshold` (see `similarity_groups`).
+    Pooled vectors are not re-normalized.
+
+    Args:
+        embeddings (NumpyArray): L2-normalized token embeddings, shape (n_tokens, dim).
+        threshold (float): Cosine similarity, in (0, 1], from which tokens are merged. A higher
+            value merges less. 1 merges only identical tokens.
+        protected_tokens (int): Number of leading tokens (e.g. [CLS], [D]) to keep as they are.
+
+    Returns:
+        NumpyArray: Between 1 + `protected_tokens` and `n_tokens` vectors. The input itself when
+            nothing is merged.
+
+    Raises:
+        ValueError: If `threshold` is not in (0, 1].
+    """
+    if not 0 < threshold <= 1:
+        raise ValueError(f"threshold must be in (0, 1], got {threshold}")
+
+    rest = embeddings[protected_tokens:]
+    if rest.shape[0] < MINIMUM_NONPROTECTED_TOKENS:
+        return embeddings
+
+    # rows are unit length, so the dot product is the cosine similarity
+    groups = similarity_groups(rest @ rest.T, threshold)
+    if len(groups) == rest.shape[0]:
+        return embeddings
+
+    pooled: list[NumpyArray] = [np.mean(rest[g], axis=0) for g in groups]
+    return cast(NumpyArray, np.concatenate((embeddings[:protected_tokens], np.stack(pooled))))
