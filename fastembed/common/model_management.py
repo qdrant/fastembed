@@ -208,6 +208,25 @@ class ModelManagement(Generic[T]):
             return entry.name[offset:].replace(separator, "/")
         return None
 
+    @staticmethod
+    def _load_file_metadata(metadata_path: Path) -> dict[str, dict[str, int | str]] | None:
+        try:
+            data = json.loads(metadata_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            logger.warning(f"Error reading metadata: {e!s}")
+            return None
+        if not isinstance(data, dict) or not all(
+            isinstance(k, str)
+            and isinstance(v, dict)
+            and isinstance(v.get("size"), int)
+            and not isinstance(v.get("size"), bool)
+            and isinstance(v.get("blob_id"), str)
+            for k, v in data.items()
+        ):
+            logger.warning("Invalid metadata format.")
+            return None
+        return data
+
     @classmethod
     def download_files_from_huggingface(
         cls,
@@ -285,24 +304,6 @@ class ModelManagement(Generic[T]):
                         }
             return meta
 
-        def _load_file_metadata(metadata_path: Path) -> dict[str, dict[str, int | str]] | None:
-            try:
-                data = json.loads(metadata_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError) as e:
-                logger.warning(f"Error reading metadata: {e!s}")
-                return None
-            if not isinstance(data, dict) or not all(
-                isinstance(k, str)
-                and isinstance(v, dict)
-                and isinstance(v.get("size"), int)
-                and not isinstance(v.get("size"), bool)
-                and isinstance(v.get("blob_id"), str)
-                for k, v in data.items()
-            ):
-                logger.warning("Invalid metadata format.")
-                return None
-            return data
-
         def _save_file_metadata(model_dir: Path, meta: dict[str, dict[str, int | str]]) -> None:
             tmp_path: str | None = None
             try:
@@ -364,7 +365,7 @@ class ModelManagement(Generic[T]):
                 )
                 metadata_file = snapshot_dir / cls.METADATA_FILE
                 if metadata_file.exists():
-                    metadata = _load_file_metadata(metadata_file)
+                    metadata = cls._load_file_metadata(metadata_file)
                     if metadata is not None and not _verify_files_from_metadata(
                         snapshot_dir, metadata, repo_files=[]
                     ):
@@ -443,7 +444,7 @@ class ModelManagement(Generic[T]):
 
         # a forced download re-fetches every file, so show progress and re-collect the metadata
         if not kwargs.get("force_download") and snapshot_dir.exists() and metadata_file.exists():
-            metadata = _load_file_metadata(metadata_file)
+            metadata = cls._load_file_metadata(metadata_file)
             if metadata is not None:
                 # metadata lacking a requested file, e.g. a new model_file, can't vouch for it
                 requested_files = {f.path for f in repo_files if f.path in allow_patterns}
@@ -720,7 +721,27 @@ class ModelManagement(Generic[T]):
                         **cache_kwargs,
                     )
                 )
-                if (resolved_path / model.model_file).exists() and all(
+                probe_dirs = [
+                    Path(cache_dir) / repo_folder_name(repo_id=hf_source, repo_type="model")
+                ]
+                legacy_source = cls._find_legacy_cased_source(cache_dir, hf_source)
+                if legacy_source is not None:
+                    probe_dirs.append(
+                        Path(cache_dir)
+                        / repo_folder_name(repo_id=legacy_source, repo_type="model")
+                    )
+                matched_dir = next(
+                    (d for d in probe_dirs if resolved_path == d or d in resolved_path.parents),
+                    probe_dirs[0],
+                )
+                probe_metadata = matched_dir / cls.METADATA_FILE
+                if (
+                    not local_files_only
+                    and probe_metadata.exists()
+                    and cls._load_file_metadata(probe_metadata) is None
+                ):
+                    force_download = True
+                elif (resolved_path / model.model_file).exists() and all(
                     (resolved_path / file).exists() for file in extra_patterns
                 ):
                     return cls._link_onnx_external_data(model, resolved_path)

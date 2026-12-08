@@ -213,3 +213,60 @@ def test_corrupt_metadata_file_falls_back_offline_and_recovers_online(
     repaired = json.loads(metadata_file.read_text())
     assert repaired[str(Path("snapshots/rev/model.onnx"))]["size"] == len(b"weights")
     assert list(repo_dir.glob(".files_metadata.*.tmp")) == []
+
+
+@pytest.mark.parametrize(
+    "bad_metadata",
+    [
+        "{truncated",
+        "[]",
+        json.dumps({"snapshots/rev/model.onnx": {}}),
+        json.dumps({"snapshots/rev/model.onnx": {"size": "7", "blob_id": "oid1"}}),
+    ],
+)
+def test_download_model_repairs_corrupt_metadata_and_files_when_online(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad_metadata: str
+) -> None:
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    repo_dir = tmp_path / "models--qdrant--fake-onnx"
+    snapshot = repo_dir / "snapshots" / "rev"
+    snapshot.mkdir(parents=True)
+    model_file = snapshot / "model.onnx"
+    model_file.write_bytes(b"x")
+    metadata_file = repo_dir / ModelManagement.METADATA_FILE
+    metadata_file.write_text(bad_metadata)
+
+    model = BaseModelDescription(
+        model="qdrant/fake-onnx",
+        sources=ModelSource(hf="qdrant/fake-onnx"),
+        model_file="model.onnx",
+        description="Test fixture",
+        license="Apache-2.0",
+        size_in_GB=0.0,
+    )
+
+    def fake_snapshot_download(**kwargs: Any) -> str:
+        if not kwargs.get("local_files_only"):
+            model_file.write_bytes(b"weights")
+        return str(snapshot)
+
+    hub_file = RepoFile(path="model.onnx", size=len(b"weights"), oid="oid1")
+    monkeypatch.setattr(model_management, "snapshot_download", fake_snapshot_download)
+    monkeypatch.setattr(model_management, "list_repo_tree", lambda *a, **kw: [hub_file])
+    monkeypatch.setattr(
+        model_management, "model_info", lambda *a, **kw: SimpleNamespace(sha="rev")
+    )
+
+    result_online = ModelManagement.download_model(
+        model, cache_dir=str(tmp_path), local_files_only=False
+    )
+    assert result_online == snapshot
+    assert model_file.read_bytes() == b"weights"
+    repaired = json.loads(metadata_file.read_text())
+    assert repaired[str(Path("snapshots/rev/model.onnx"))]["size"] == len(b"weights")
+
+    metadata_file.write_text(bad_metadata)
+    result_offline = ModelManagement.download_model(
+        model, cache_dir=str(tmp_path), local_files_only=True
+    )
+    assert result_offline == snapshot
