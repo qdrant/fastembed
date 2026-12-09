@@ -14,7 +14,13 @@ from fastembed import (
     list_supported_models,
 )
 from fastembed.common.model_management import ModelManagement
-from fastembed.common.utils import iter_batch, last_token_pooling, mean_pooling, normalize
+from fastembed.common.utils import (
+    iter_batch,
+    iter_length_sorted_windows,
+    last_token_pooling,
+    mean_pooling,
+    normalize,
+)
 
 
 def test_text_list_supported_models():
@@ -122,3 +128,20 @@ def test_iter_batch_rejects_non_positive_size():
 
     with pytest.raises(ValueError, match="batch_size must be >= 1, got -1"):
         iter_batch([1, 2, 3], -1)
+
+
+def test_length_sorted_windows_count_each_window_in_one_call():
+    texts = ["a", "bbb", "cc", "dddd", "eeeee", "f", "gg"]
+    calls = []
+
+    def token_counts(window: list[str]) -> list[int]:
+        calls.append(window)
+        return [len(text) for text in window]
+
+    windows = list(iter_length_sorted_windows(texts, 2, token_counts, window_batches=2))
+
+    assert calls == [texts[:4], texts[4:]]
+    assert windows == [
+        [([3, 1], ["dddd", "bbb"]), ([2, 0], ["cc", "a"])],
+        [([4, 6], ["eeeee", "gg"]), ([5], ["f"])],
+    ]

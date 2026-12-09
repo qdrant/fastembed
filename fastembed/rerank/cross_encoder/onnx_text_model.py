@@ -110,7 +110,7 @@ class OnnxCrossEncoderModel(OnnxModel[float]):
                 iter_length_sorted_windows(
                     documents,
                     batch_size,
-                    lambda doc: self._token_count([(query, doc)]),
+                    lambda docs: self._token_counts([(query, doc) for doc in docs]),
                     max_batch_tokens=self._batch_token_budget(),
                     attention_heads=self._attention_heads,
                 )
@@ -150,7 +150,7 @@ class OnnxCrossEncoderModel(OnnxModel[float]):
                     iter_length_sorted_windows(
                         pairs,
                         batch_size,
-                        lambda pair: self._token_count([pair]),
+                        self._token_counts,
                         max_batch_tokens=self._batch_token_budget(),
                         attention_heads=self._attention_heads,
                     )
@@ -189,7 +189,7 @@ class OnnxCrossEncoderModel(OnnxModel[float]):
                 for indices, batch in iter_length_sorted_batches(
                     pairs,
                     batch_size,
-                    lambda pair: self._token_count([pair]),
+                    self._token_counts,
                     max_batch_tokens=max_batch_tokens,
                     attention_heads=self._attention_heads,
                 ):
@@ -223,17 +223,19 @@ class OnnxCrossEncoderModel(OnnxModel[float]):
         """
         return onnx_input
 
+    def _token_counts(self, pairs: Iterable[tuple[str, str]], batch_size: int = 256) -> list[int]:
+        self._ensure_tokenizer()
+        assert self.tokenizer is not None
+        return [
+            sum(encoding.attention_mask)
+            for batch in iter_batch(pairs, batch_size)
+            for encoding in self.tokenizer.encode_batch_fast(batch)
+        ]
+
     def _token_count(
         self, pairs: Iterable[tuple[str, str]], batch_size: int = 1024, **_: Any
     ) -> int:
-        self._ensure_tokenizer()
-        token_num = 0
-        assert self.tokenizer is not None
-        for batch in iter_batch(pairs, batch_size):
-            for tokens in self.tokenizer.encode_batch(batch):
-                token_num += sum(tokens.attention_mask)
-
-        return token_num
+        return sum(self._token_counts(pairs, batch_size))
 
 
 class TextRerankerWorker(EmbeddingWorker[float]):
