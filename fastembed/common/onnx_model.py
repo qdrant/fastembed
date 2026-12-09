@@ -469,9 +469,12 @@ class OnnxModel(Generic[T]):
         state.defer_shrinkage = False
         # the arenas keep what the largest run since the last shrink needed, so a small run after a
         # large one shrinks them too; per model, not per thread, as threads share the arenas
-        grown = self._arenas_grown or self._grows_arenas(onnx_input)
-        shrink = grown and not defer and self._shrink_arenas
-        self._arenas_grown = grown and not shrink
+        grows = self._grows_arenas(onnx_input)
+        lock = self.__dict__.setdefault("_arena_lock", threading.Lock())
+        with lock:
+            shrink = (self._arenas_grown or grows) and not defer and self._shrink_arenas
+            if shrink:
+                self._arenas_grown = False
         run_options = self.run_options if shrink else None
         try:
             return self.model.run(output_names, onnx_input, run_options)  # type: ignore[union-attr]
@@ -505,6 +508,11 @@ class OnnxModel(Generic[T]):
             )
             self.run_options = fallback
             return outputs
+        finally:
+            # marked after the run: a shrink during it can't free the memory it uses
+            if grows and not shrink:
+                with lock:
+                    self._arenas_grown = True
 
     @classmethod
     def _select_exposed_session_options(cls, model_kwargs: dict[str, Any]) -> dict[str, Any]:
