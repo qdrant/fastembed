@@ -258,34 +258,36 @@ def _core_count(cpus: Iterable[int] | None) -> int | None:
 
 def _cgroup_cpu_limit() -> int | None:
     """Whole CPUs of the tightest quota of the process's cgroup and its ancestors, else None."""
-    limits = [_cpu_quota_limit(directory) for directory in _cgroup_dirs()]
+    limits = [_cpu_quota_limit(directory, v2) for directory, v2 in _cgroup_dirs()]
     return min((limit for limit in limits if limit is not None), default=None)
 
 
-def _cgroup_dirs() -> list[Path]:
-    """The cgroup mounts, plus the process's nested cgroup and its ancestors, e.g. systemd units."""
-    dirs = [CGROUP_V2_ROOT, CGROUP_V1_CPU_ROOT]
+def _cgroup_dirs() -> list[tuple[Path, bool]]:
+    """The cgroup mounts, plus the process's nested cgroup and its ancestors, with True for v2."""
+    dirs = [(CGROUP_V2_ROOT, True), (CGROUP_V1_CPU_ROOT, False)]
     try:
         for line in PROC_SELF_CGROUP.read_text().splitlines():
             hierarchy, controllers, path = line.split(":", 2)
-            if hierarchy != "0" and "cpu" not in controllers.split(","):
+            v2 = hierarchy == "0"
+            if not v2 and "cpu" not in controllers.split(","):
                 continue
-            root = CGROUP_V2_ROOT if hierarchy == "0" else CGROUP_V1_CPU_ROOT
+            root = CGROUP_V2_ROOT if v2 else CGROUP_V1_CPU_ROOT
             parts = [part for part in path.split("/") if part]
             # a container's mount may be its own cgroup only, where the host path leads nowhere
             if ".." not in parts and root.joinpath(*parts).is_dir():
-                dirs += [root.joinpath(*parts[:depth]) for depth in range(1, len(parts) + 1)]
+                dirs += [(root.joinpath(*parts[:depth]), v2) for depth in range(1, len(parts) + 1)]
     except Exception:  # noqa: BLE001, S110
         pass
     return dirs
 
 
-def _cpu_quota_limit(directory: Path) -> int | None:
+def _cpu_quota_limit(directory: Path, v2: bool) -> int | None:
     """Whole CPUs of a cgroup's v2 or v1 quota, None without a quota or when it can't be read."""
     try:
-        try:
+        # on v2 the v1 mount path may be a cgroup named cpu: read only this hierarchy's format
+        if v2:
             quota, period = (directory / CGROUP_V2_CPU_MAX).read_text().split()
-        except Exception:  # no cgroup v2, or a cpu.max that can't be parsed  # noqa: BLE001
+        else:
             quota = (directory / CGROUP_V1_CPU_QUOTA).read_text().strip()
             period = (directory / CGROUP_V1_CPU_PERIOD).read_text().strip()
         if quota in CGROUP_NO_QUOTA:
