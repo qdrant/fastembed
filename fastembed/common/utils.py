@@ -67,14 +67,18 @@ def last_token_pooling(input_array: NumpyArray, attention_mask: NDArray[np.int64
     return input_array[np.arange(input_array.shape[0]), last_token_indices]
 
 
+def validate_batch_size(batch_size: int) -> None:
+    if batch_size < 1:
+        raise ValueError(f"batch_size must be >= 1, got {batch_size}")
+
+
 def iter_batch(iterable: Iterable[T], size: int) -> Iterable[list[T]]:
     """Validate the batch size immediately and consume the iterable lazily.
 
     >>> list(iter_batch([1,2,3,4,5], 3))
     [[1, 2, 3], [4, 5]]
     """
-    if size < 1:
-        raise ValueError(f"batch_size must be >= 1, got {size}")
+    validate_batch_size(size)
 
     def batches() -> Iterable[list[T]]:
         source_iter = iter(iterable)
@@ -121,8 +125,7 @@ def iter_length_sorted_windows(
     its threads busy. A single text always makes a batch. Batches whose texts have at most
     `unbudgeted_length` tokens ignore the budget, e.g. the lengths CoreML runs, padded to 16 rows.
     """
-    if batch_size < 1:
-        raise ValueError(f"batch_size must be >= 1, got {batch_size}")
+    validate_batch_size(batch_size)
     heads = attention_heads or ATTENTION_HEADS
     offset = 0
     for window in iter_batch(texts, batch_size * window_batches):
@@ -156,8 +159,7 @@ def iter_encoded_windows(
     padding: dict[str, Any] | None = None,
 ) -> Iterable[list[tuple[list[int], list[E]]]]:
     """`iter_length_sorted_windows` over each window's encodings, counting their padded lengths."""
-    if batch_size < 1:
-        raise ValueError(f"batch_size must be >= 1, got {batch_size}")
+    validate_batch_size(batch_size)
     windows = (encode(window) for window in iter_batch(texts, batch_size * window_batches))
     return iter_length_sorted_windows(
         chain.from_iterable(windows),

@@ -11,7 +11,13 @@ from tokenizers import Encoding, Tokenizer
 from fastembed.common.onnx_model import EmbeddingWorker, OnnxModel, OnnxOutputContext, T
 from fastembed.common.preprocessor_utils import load_tokenizer
 from fastembed.common.types import Device, NumpyArray, OnnxProvider
-from fastembed.common.utils import TokenBatch, available_core_count, iter_batch, restore_order
+from fastembed.common.utils import (
+    TokenBatch,
+    available_core_count,
+    iter_batch,
+    restore_order,
+    validate_batch_size,
+)
 from fastembed.parallel_processor import ParallelWorkerPool
 
 
@@ -148,6 +154,7 @@ class OnnxTextModel(OnnxModel[T]):
         extra_session_options: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> Iterable[T]:
+        validate_batch_size(batch_size)
         parallel = self._resolve_parallel(parallel)
         is_small = False
 
