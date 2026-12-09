@@ -1,4 +1,6 @@
+import hashlib
 from collections.abc import Iterable
+from typing import Any
 
 import numpy as np
 
@@ -13,6 +15,20 @@ from fastembed.late_interaction_multimodal.late_interaction_multimodal_embedding
 MultiVectorModel = LateInteractionTextEmbeddingBase | LateInteractionMultimodalEmbeddingBase
 MAX_HAMMING_DISTANCE = 65  # 64 bits + 1
 POPCOUNT_LUT = np.array([x.bit_count() for x in range(256)], dtype=np.uint8)
+# Format version of the dicts exported by Muvera.to_dict
+CONFIG_VERSION = 1
+
+
+def _fingerprint(*arrays: np.ndarray) -> str:
+    """Short hash of random matrices, to tell whether a seed still generates the same numbers.
+
+    numpy does not promise the same random numbers for a seed across its versions. The values are
+    hashed as float32, so that last-bit differences between platforms don't count.
+    """
+    digest = hashlib.sha256()
+    for array in arrays:
+        digest.update(np.ascontiguousarray(array, dtype="<f4").tobytes())
+    return digest.hexdigest()[:16]
 
 
 def hamming_distance_matrix(ids: np.ndarray) -> np.ndarray:
@@ -99,6 +115,10 @@ class Muvera:
     `compute_center`. Without it, almost every token falls into the same few SimHash clusters and
     candidates are close to random. Leave it unset for colbertv2.0: centering makes it worse.
 
+    Queries must be encoded with the same settings as the documents. `to_dict` exports them as a
+    JSON-compatible dict to store with the documents, such as in Qdrant collection metadata or in
+    a JSON file next to the index, and `from_dict` rebuilds the encoder from it.
+
     Attributes:
         k_sim (int): Number of SimHash functions per projection
         dim (int): Input vector dimensionality
@@ -153,8 +173,10 @@ class Muvera:
         self.dim_proj = dim_proj
         self.r_reps = r_reps
         self.center = None if center is None else np.asarray(center, dtype=np.float32)
-        # Create r_reps independent SimHash projections for robustness
-        generator = np.random.default_rng(random_seed)
+        self.random_seed = random_seed
+        # Create r_reps independent SimHash projections for robustness. The bit generator is
+        # explicit, since default_rng may switch to another one in a future numpy
+        generator = np.random.Generator(np.random.PCG64(random_seed))
         self.simhash_projections = [
             SimHashProjection(k_sim=self.k_sim, dim=self.dim, random_generator=generator)
             for _ in range(r_reps)
@@ -167,6 +189,78 @@ class Muvera:
         self._cluster_id_popcounts = POPCOUNT_LUT[cluster_ids.view(np.uint8).reshape(-1, 8)].sum(
             axis=1
         )
+
+    def _random_matrices_fingerprint(self) -> str:
+        return _fingerprint(
+            *(simhash.simhash_vectors for simhash in self.simhash_projections),
+            self.dim_reduction_projections,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        """
+        Export the settings that queries and documents must share as a JSON-compatible dict.
+
+        Store it with the encoded documents and rebuild the encoder with `from_dict` wherever
+        queries are encoded. The fingerprint identifies the random matrices, since numpy does not
+        promise to generate the same numbers for a seed in its later versions.
+
+        Returns:
+            dict[str, Any]: The type, format version, dim, k_sim, dim_proj, r_reps, random_seed,
+                center (a list of floats or None) and fingerprint
+
+        Example:
+            >>> metadata = {"muvera": muvera.to_dict()}  # Qdrant collection metadata
+            >>> muvera = Muvera.from_dict(client.get_collection(name).config.metadata["muvera"])
+        """
+        return {
+            "type": "muvera",
+            "version": CONFIG_VERSION,
+            "dim": int(self.dim),
+            "k_sim": int(self.k_sim),
+            "dim_proj": int(self.dim_proj),
+            "r_reps": int(self.r_reps),
+            "random_seed": int(self.random_seed),
+            "center": None if self.center is None else self.center.tolist(),
+            "fingerprint": self._random_matrices_fingerprint(),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "Muvera":
+        """
+        Rebuild an encoder from the settings exported by `to_dict`.
+
+        Args:
+            data (dict[str, Any]): The dict returned by `to_dict`, possibly after a JSON round
+                trip
+
+        Returns:
+            Muvera: An encoder producing the same encodings as the exported one
+
+        Raises:
+            ValueError: If data is not a Muvera config of a supported version, or the random
+                matrices generated from its seed differ from the exported ones
+        """
+        if data.get("type") != "muvera" or data.get("version") != CONFIG_VERSION:
+            raise ValueError(
+                f"Expected a Muvera config of version {CONFIG_VERSION}, got type "
+                f"{data.get('type')!r} and version {data.get('version')!r}"
+            )
+        muvera = cls(
+            dim=data["dim"],
+            k_sim=data["k_sim"],
+            dim_proj=data["dim_proj"],
+            r_reps=data["r_reps"],
+            random_seed=data["random_seed"],
+            center=data["center"],
+        )
+        if muvera._random_matrices_fingerprint() != data["fingerprint"]:
+            raise ValueError(
+                f"The random matrices generated from random_seed {data['random_seed']} do not "
+                "match the config's fingerprint: this numpy version generates other numbers for "
+                "the seed. Use the numpy version the documents were encoded with, or encode them "
+                "again."
+            )
+        return muvera
 
     @classmethod
     def from_multivector_model(

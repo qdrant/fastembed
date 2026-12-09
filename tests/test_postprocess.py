@@ -1,3 +1,5 @@
+import json
+
 import numpy as np
 import pytest
 
@@ -11,6 +13,8 @@ CANONICAL_QUERY_VALUES = [
     1.1077204,
     -0.09522747,
 ]  # part of the values are zeros, should be compared with the result of nonzero mask
+# Stored configs fail to load if the fingerprint of the default random matrices changes.
+CANONICAL_FINGERPRINT = "1d8fd152b2868392"
 
 DIM = 128
 K_SIM = 5
@@ -30,6 +34,7 @@ def test_single_input():
         fde = muvera.process(multivector)
         assert fde.shape[0] == muvera.embedding_size
         assert np.allclose(fde[:3], CANONICAL_VALUES)
+        assert muvera.to_dict()["fingerprint"] == CANONICAL_FINGERPRINT
 
         fde_doc = muvera.process_document(multivector)
         assert fde_doc.shape[0] == muvera.embedding_size
@@ -124,3 +129,30 @@ def test_muvera_compute_center():
     np.testing.assert_allclose(center, np.concatenate(multivectors).mean(axis=0), rtol=1e-6)
     with pytest.raises(ValueError, match="without token vectors"):
         Muvera.compute_center([])
+
+
+def test_muvera_dict_round_trip():
+    rng = np.random.default_rng(0)
+    vectors = rng.standard_normal((20, 16)).astype(np.float32)
+
+    for center in (None, rng.standard_normal(16).astype(np.float32)):
+        muvera = Muvera(dim=16, k_sim=3, dim_proj=8, r_reps=4, random_seed=7, center=center)
+        config = json.loads(json.dumps(muvera.to_dict()))
+        restored = Muvera.from_dict(config)
+        assert restored.to_dict() == config
+        np.testing.assert_array_equal(
+            restored.process_document(vectors), muvera.process_document(vectors)
+        )
+        np.testing.assert_array_equal(
+            restored.process_query(vectors), muvera.process_query(vectors)
+        )
+
+
+def test_muvera_from_dict_rejects_other_configs():
+    config = Muvera(dim=4, k_sim=2, dim_proj=2, r_reps=3).to_dict()
+    with pytest.raises(ValueError, match="fingerprint"):
+        Muvera.from_dict({**config, "fingerprint": "0" * 16})
+    with pytest.raises(ValueError, match="Expected a Muvera config"):
+        Muvera.from_dict({**config, "type": "smve"})
+    with pytest.raises(ValueError, match="Expected a Muvera config"):
+        Muvera.from_dict({**config, "version": 2})
