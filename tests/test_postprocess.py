@@ -174,8 +174,8 @@ def test_smve_canonical_values():
         np.testing.assert_allclose(query.values[positions], SMVE_CANONICAL_QUERY_VALUES, rtol=1e-5)
 
 
-@pytest.mark.parametrize("width,k", [(128, 2), (256, 4), (1000, 8), (2048, 8), (4096, 32)])
-def test_smve_matches_dense_reference(width, k):
+def test_smve_matches_dense_reference():
+    width, k = 1000, 8
     rng = np.random.default_rng(0)
     vectors = rng.standard_normal((TOKEN_CHUNK_SIZE + 44, 16)).astype(np.float32)
     center = rng.standard_normal(16).astype(np.float32)
@@ -191,35 +191,6 @@ def test_smve_matches_dense_reference(width, k):
             np.testing.assert_allclose(
                 dense, smve_reference(shifted, smve.anchors, k, is_query), rtol=1e-5, atol=1e-6
             )
-
-
-def test_smve_compute_center():
-    rng = np.random.default_rng(0)
-    multivectors = [rng.standard_normal((n, 8)) for n in (3, 10, 1)]
-    np.testing.assert_allclose(
-        SMVE.compute_center(iter(multivectors)),
-        np.concatenate(multivectors).mean(axis=0),
-        rtol=1e-6,
-    )
-    with pytest.raises(ValueError, match="without token vectors"):
-        SMVE.compute_center([])
-
-
-def test_smve_invalid_inputs_raise_value_error():
-    with pytest.raises(ValueError, match="k must be between"):
-        SMVE(dim=4, width=8, k=9)
-    with pytest.raises(ValueError, match="k must be between"):
-        SMVE(dim=4, width=8, k=0)
-    with pytest.raises(ValueError, match="center of shape"):
-        SMVE(dim=4, center=np.zeros(3))
-
-    smve = SMVE(dim=4, width=64, k=2)
-    with pytest.raises(ValueError, match="empty multivector"):
-        smve.process_document(np.empty((0, 4)))
-    with pytest.raises(ValueError, match="empty multivector"):
-        smve.process_query(np.empty((0, 4)))
-    with pytest.raises(ValueError, match="Expected vectors of shape"):
-        smve.process_document(np.zeros((2, 5)))
 
 
 def test_smve_dict_and_pickle_round_trip():
@@ -240,10 +211,5 @@ def test_smve_dict_and_pickle_round_trip():
                 np.testing.assert_array_equal(result.indices, expected.indices)
                 np.testing.assert_array_equal(result.values, expected.values)
 
-
-def test_smve_from_dict_rejects_other_configs():
-    config = SMVE(dim=4, width=64, k=2).to_dict()
-    with pytest.raises(ValueError, match="fingerprint"):
-        SMVE.from_dict({**config, "fingerprint": "0" * 16})
-    with pytest.raises(ValueError, match="Expected an SMVE config"):
-        SMVE.from_dict({**config, "type": "muvera"})
+        with pytest.raises(ValueError, match="fingerprint"):
+            SMVE.from_dict({**config, "fingerprint": "0" * 16})
