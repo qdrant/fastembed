@@ -1,6 +1,8 @@
 from collections.abc import Iterable, Sequence
 from typing import Any
 
+from tokenizers import Encoding
+
 from fastembed.common.coreml import CoreMLMixin
 from fastembed.common.model_description import CoreMLModel, DenseModelDescription, ModelSource
 from fastembed.common.onnx_model import OnnxOutputContext
@@ -109,6 +111,8 @@ supported_onnx_models: list[DenseModelDescription] = [
         coreml=CoreMLModel(
             sources=ModelSource(hf="Xenova/bge-small-zh-v1.5"), model_file="onnx/model.onnx"
         ),
+        # its vocabulary is lowercase, but its tokenizer doesn't lowercase: "Apple" is [UNK]
+        lowercase=True,
     ),
     DenseModelDescription(
         model="mixedbread-ai/mxbai-embed-large-v1",
@@ -370,6 +374,20 @@ class OnnxTextEmbedding(CoreMLMixin, TextEmbeddingBase, OnnxTextModel[NumpyArray
             extra_session_options=self._extra_session_options,
             additional_files=self.model_description.additional_files,
         )
+
+    def _lowercase(self, texts: Iterable[str]) -> Iterable[str]:
+        if not self.model_description.lowercase:
+            return texts
+        return (text.lower() for text in texts)
+
+    def tokenize(self, documents: list[str], **kwargs: Any) -> list[Encoding]:
+        return super().tokenize(list(self._lowercase(documents)), **kwargs)
+
+    def _token_count(
+        self, texts: str | Iterable[str], batch_size: int = 1024, **kwargs: Any
+    ) -> int:
+        texts = [texts] if isinstance(texts, str) else texts
+        return super()._token_count(self._lowercase(texts), batch_size=batch_size, **kwargs)
 
     def token_count(
         self, texts: str | Iterable[str], batch_size: int = 1024, **kwargs: Any

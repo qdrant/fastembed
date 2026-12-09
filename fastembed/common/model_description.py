@@ -42,6 +42,9 @@ class DenseModelDescription(BaseModelDescription):
     dim: int | None = None
     tasks: dict[str, Any] | None = field(default_factory=dict)
     coreml: CoreMLModel | None = None
+    # lowercase the text before tokenization, as sentence-transformers does with `do_lower_case`
+    # in sentence_bert_config.json, for models whose tokenizer does not lowercase by itself
+    lowercase: bool = False
 
     def __post_init__(self) -> None:
         assert self.dim is not None, "dim is required for dense model description"
