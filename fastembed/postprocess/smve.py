@@ -1,5 +1,6 @@
+import functools
+import os
 from collections.abc import Iterable
-from typing import Any
 
 import numpy as np
 import onnxruntime as ort
@@ -80,7 +81,14 @@ def top_k_projections_model() -> bytes:
     return _proto([(1, 7), (7, graph), (8, _proto([(2, 11)]))])
 
 
-def _top_k_session(threads: int | None) -> ort.InferenceSession:
+@functools.lru_cache
+def _top_k_session(threads: int | None, process_id: int) -> ort.InferenceSession:
+    """Session shared by all SMVE instances with the same thread count, created on first use.
+
+    The anchors are an input, so the session holds no state of its own, and SMVE instances, which
+    hold only numpy arrays, can be pickled. A forked process builds its own session: its parent's
+    session lost its worker threads in the fork and runs many times slower there.
+    """
     options = ort.SessionOptions()
     if threads is not None:
         options.intra_op_num_threads = threads
@@ -165,18 +173,7 @@ class SMVE:
         anchors = generator.standard_normal((dim, width)).astype(np.float32)
         self.anchors = anchors / np.linalg.norm(anchors, axis=0, keepdims=True)
         self.threads = threads if threads is not None else default_intra_op_threads()
-        self._session = _top_k_session(self.threads)
         self._k = np.array([k], dtype=np.int64)
-
-    def __getstate__(self) -> dict[str, Any]:
-        # onnxruntime sessions cannot be pickled, the session is rebuilt on unpickling
-        state = self.__dict__.copy()
-        del state["_session"]
-        return state
-
-    def __setstate__(self, state: dict[str, Any]) -> None:
-        self.__dict__.update(state)
-        self._session = _top_k_session(self.threads)
 
     @classmethod
     def from_multivector_model(
@@ -317,8 +314,9 @@ class SMVE:
 
         sums = np.zeros(self.width, dtype=np.float64)
         counts = np.zeros(self.width, dtype=np.int64)
+        session = _top_k_session(self.threads, os.getpid())
         for start in range(0, len(vectors), TOKEN_CHUNK_SIZE):
-            values, indices = self._session.run(
+            values, indices = session.run(
                 None,
                 {
                     "tokens": vectors[start : start + TOKEN_CHUNK_SIZE],
