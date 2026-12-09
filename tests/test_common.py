@@ -14,7 +14,13 @@ from fastembed import (
     list_supported_models,
 )
 from fastembed.common.model_management import ModelManagement
-from fastembed.common.utils import iter_batch, last_token_pooling, mean_pooling, normalize
+from fastembed.common.utils import (
+    first_token_pooling,
+    iter_batch,
+    last_token_pooling,
+    mean_pooling,
+    normalize,
+)
 
 
 def test_text_list_supported_models():
@@ -85,6 +91,36 @@ def test_last_token_pooling_with_left_padding():
     pooled = last_token_pooling(token_embeddings, attention_mask)
 
     assert np.allclose(pooled, [[2.0, 2.0], [6.0, 6.0]])
+
+
+def test_first_token_pooling_with_fully_masked_sequences():
+    # pad embedding, real token at index 0, and a left-padded real token
+    token_embeddings = np.array(
+        [
+            [[9.0, 8.0], [7.0, 6.0]],
+            [[1.0, 2.0], [3.0, 4.0]],
+            [[5.0, 6.0], [7.0, 8.0]],
+        ],
+        dtype=np.float32,
+    )
+    attention_mask = np.array([[0, 0], [1, 0], [0, 1]], dtype=np.int64)
+
+    pooled = first_token_pooling(token_embeddings, attention_mask)
+
+    assert pooled.dtype == token_embeddings.dtype
+    assert np.array_equal(pooled, [[0.0, 0.0], [1.0, 2.0], [7.0, 8.0]])
+
+
+def test_first_token_pooling_with_zero_length_sequences():
+    token_embeddings = np.empty((2, 0, 3), dtype=np.float32)
+    attention_mask = np.empty((2, 0), dtype=np.int64)
+
+    pooled = first_token_pooling(token_embeddings, attention_mask)
+    pooled_without_mask = first_token_pooling(token_embeddings, None)
+
+    assert pooled.dtype == pooled_without_mask.dtype == token_embeddings.dtype
+    assert np.array_equal(pooled, np.zeros((2, 3), dtype=np.float32))
+    assert np.array_equal(pooled_without_mask, np.zeros((2, 3), dtype=np.float32))
 
 
 def test_mean_pooling():
