@@ -208,7 +208,7 @@ scores = list(model.rerank_pairs(
 ))
 ```
 
-## Model cache
+## 💾 Model cache
 
 FastEmbed downloads model files the first time a model is initialized. By default, the cache directory is named `fastembed_cache` inside the system temporary directory. If that directory is cleaned up between runs, models may need to be downloaded again.
 
@@ -229,6 +229,52 @@ export FASTEMBED_CACHE_PATH=$HOME/.cache/fastembed
 ```
 
 When running FastEmbed in a container, mount the cache directory as a volume so downloaded model files are kept when the container is recreated. The container user must be able to write to the volume.
+
+### Offline loading
+
+To prepare a model for a later run without network access, first populate a known cache directory while online:
+
+```python
+import os
+from fastembed import TextEmbedding
+
+model_name = "BAAI/bge-small-en-v1.5"
+cache_dir = os.path.expanduser("~/.cache/fastembed")
+
+# This run may download the model into cache_dir.
+model = TextEmbedding(model_name=model_name, cache_dir=cache_dir)
+```
+
+A subsequent run can use the same model and cache without downloading files:
+
+```python
+import os
+from fastembed import TextEmbedding
+
+model_name = "BAAI/bge-small-en-v1.5"
+cache_dir = os.path.expanduser("~/.cache/fastembed")
+
+model = TextEmbedding(
+    model_name=model_name,
+    cache_dir=cache_dir,
+    local_files_only=True,
+)
+```
+
+If the required model files are missing from that cache, initialization with `local_files_only=True` raises a `ValueError` instead of downloading them.
+
+## ⚙️ ONNX Runtime options
+
+For ONNX-backed models, `threads` sets the number of threads for the ONNX Runtime session in the calling process. With `embed(..., parallel=N)`, each worker process uses one thread. The CPU memory arena is on by default. FastEmbed releases the arena memory after each run, so most workloads can keep it on. Set `enable_cpu_mem_arena=False` to turn the arena off. Benchmark runtime settings with your workload.
+
+```python
+from fastembed import TextEmbedding
+
+model = TextEmbedding(
+    model_name="BAAI/bge-small-en-v1.5",
+    threads=4,
+)
+```
 
 ## ⚡️ FastEmbed on a GPU
 
