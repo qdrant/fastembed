@@ -294,7 +294,8 @@ class SMVE:
         Core encoding method: project, keep the top k per token, pool.
 
         Args:
-            vectors (NumpyArray): Token vectors of shape (n_tokens, dim)
+            vectors (NumpyArray): Token vectors of shape (n_tokens, dim). All-zero rows, such as
+                padding, are skipped
             average_by_count (bool): Whether to divide each dimension's sum by the number of
                 tokens that contributed to it (documents) or keep the sum (queries)
 
@@ -309,6 +310,8 @@ class SMVE:
             raise ValueError(f"Expected vectors of shape (n, {self.dim}), got {vectors.shape}")
         if len(vectors) == 0:
             raise ValueError("Cannot encode an empty multivector")
+        # skip zero token vectors (such as padding): centered, they would count as -center
+        vectors = vectors[vectors.any(axis=1)]
         if self.center is not None:
             vectors = vectors - self.center
 
@@ -323,11 +326,8 @@ class SMVE:
                     "k": self._k,
                 },
             )
-            # a zero token vector (such as padding) picks k zeros: they count for no dimension
-            kept = values.ravel() != 0
-            indices = indices.ravel()[kept]
-            sums += np.bincount(indices, weights=values.ravel()[kept], minlength=self.width)
-            counts += np.bincount(indices, minlength=self.width)
+            sums += np.bincount(indices.ravel(), weights=values.ravel(), minlength=self.width)
+            counts += np.bincount(indices.ravel(), minlength=self.width)
 
         nonzero = np.flatnonzero(counts)
         pooled = sums[nonzero]
