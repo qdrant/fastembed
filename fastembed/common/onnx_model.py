@@ -21,6 +21,7 @@ from tokenizers import Tokenizer
 from fastembed.common.onnx_external_data import ONNX_SNAPSHOTS_DIR, link_external_data
 from fastembed.common.types import Device, NumpyArray, OnnxProvider
 from fastembed.common.utils import (
+    ATTENTION_LENGTH,
     MAX_BATCH_TOKENS,
     allowed_core_count,
     available_core_count,
@@ -162,6 +163,10 @@ class OnnxModel(Generic[T]):
     run_options: ort.RunOptions | None = None
     # False in parallel workers: a worker stops at the end of its call, which frees all its memory
     _shrink_arenas: bool = True
+    # text runs up to this many padded tokens and ATTENTION_LENGTH tokens per text keep the arenas
+    _kept_arena_tokens: int = MAX_BATCH_TOKENS
+    # whether a run since the last shrink grew the arenas past what `_kept_arena_tokens` needs
+    _arenas_grown: bool = False
 
     @classmethod
     def _get_worker_class(cls) -> type["EmbeddingWorker[T]"]:
@@ -319,6 +324,8 @@ class OnnxModel(Generic[T]):
                 )
             raise
         self.run_options = self._shrink_run_options(self._arenas_to_shrink(so))
+        # loading doubled the size of onnxruntime's next arena region; only a shrink resets it
+        self._arenas_grown = True
         if "CUDAExecutionProvider" in requested_provider_names:
             assert self.model is not None
             current_providers = self.model.get_providers()
@@ -354,12 +361,29 @@ class OnnxModel(Generic[T]):
         # per thread, so that concurrent calls on one model don't defer each other's shrinkage
         return self.__dict__.setdefault("_thread_run_state", threading.local())
 
-    def _shrink_at_window_ends(self, windows: Iterable[list[B]]) -> Iterable[B]:
-        """Yield the batches of each window so that only a window's last batch shrinks the arenas.
+    def _grows_arenas(self, onnx_input: dict[str, Any]) -> bool:
+        """Whether a run on these inputs can grow the arenas past what small text runs need.
 
-        Without this, every run shrinks the arenas, which frees memory that the next batch
-        allocates again and costs time. A window's input is read before its first batch runs, so
-        its last batch is the last run before fastembed reads more input or the call ends:
+        A batch within the default token budget of texts up to `ATTENTION_LENGTH` tokens leaves
+        little memory in the arenas, and freeing it would only make the next call allocate it
+        again. Longer texts need attention memory that grows with the square of their length.
+        Image inputs always count as large.
+        """
+        input_ids = onnx_input.get("input_ids")
+        if input_ids is None or np.ndim(input_ids) != 2:
+            return True
+        if any(np.ndim(value) > 2 for value in onnx_input.values()):
+            return True
+        rows, length = np.shape(input_ids)
+        return length > ATTENTION_LENGTH or rows * length > self._kept_arena_tokens
+
+    def _shrink_at_window_ends(self, windows: Iterable[list[B]]) -> Iterable[B]:
+        """Yield the batches of each window so that only a window's last batch shrinks the arenas,
+        if a batch since the last shrink grew them (see `_grows_arenas`).
+
+        Without this, every run with large inputs shrinks the arenas, which frees memory that the
+        next batch allocates again and costs time. A window's input is read before its first batch
+        runs, so its last batch is the last run before fastembed reads more input or the call ends:
         shrinking there still releases the memory whenever a call ends or waits for input, and
         needs no reading ahead.
         """
@@ -381,7 +405,12 @@ class OnnxModel(Generic[T]):
         state = self._run_state()
         defer = getattr(state, "defer_shrinkage", False)
         state.defer_shrinkage = False
-        run_options = None if defer or not self._shrink_arenas else self.run_options
+        # the arenas keep what the largest run since the last shrink needed, so a small run after a
+        # large one shrinks them too; per model, not per thread, as threads share the arenas
+        grown = self._arenas_grown or self._grows_arenas(onnx_input)
+        shrink = grown and not defer and self._shrink_arenas
+        self._arenas_grown = grown and not shrink
+        run_options = self.run_options if shrink else None
         try:
             return self.model.run(output_names, onnx_input, run_options)  # type: ignore[union-attr]
         except InvalidArgument:
