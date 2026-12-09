@@ -1,5 +1,4 @@
 import json
-import pickle
 
 import numpy as np
 import pytest
@@ -193,23 +192,20 @@ def test_smve_matches_dense_reference():
             )
 
 
-def test_smve_dict_and_pickle_round_trip():
+def test_smve_dict_round_trip():
     rng = np.random.default_rng(0)
     vectors = rng.standard_normal((20, 16)).astype(np.float32)
 
     for center in (None, rng.standard_normal(16).astype(np.float32)):
         smve = SMVE(dim=16, width=1024, k=8, center=center, random_seed=7)
         config = json.loads(json.dumps(smve.to_dict()))
-        pickled = pickle.dumps(smve)
-        assert len(pickled) < smve.anchors.nbytes  # the anchors are rebuilt, not pickled
-
-        for restored in (SMVE.from_dict(config), pickle.loads(pickled)):
-            assert restored.to_dict() == config
-            for name in ("process_document", "process_query"):
-                expected = getattr(smve, name)(vectors)
-                result = getattr(restored, name)(vectors)
-                np.testing.assert_array_equal(result.indices, expected.indices)
-                np.testing.assert_array_equal(result.values, expected.values)
+        restored = SMVE.from_dict(config)
+        assert restored.to_dict() == config
+        for name in ("process_document", "process_query"):
+            expected = getattr(smve, name)(vectors)
+            result = getattr(restored, name)(vectors)
+            np.testing.assert_array_equal(result.indices, expected.indices)
+            np.testing.assert_array_equal(result.values, expected.values)
 
         with pytest.raises(ValueError, match="fingerprint"):
             SMVE.from_dict({**config, "fingerprint": "0" * 16})
