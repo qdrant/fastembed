@@ -1,12 +1,20 @@
+import json
 import os
 import platform
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
+from tokenizers.pre_tokenizers import Whitespace
 
 from fastembed.common.onnx_model import OnnxModel, OnnxOutputContext
+from fastembed.text import onnx_text_model
 from fastembed.text.custom_text_embedding import CustomTextEmbedding
 from fastembed.text.last_token_normalized_embedding import LastTokenNormalizedEmbedding
 from fastembed.text.onnx_embedding import OnnxTextEmbedding
@@ -415,6 +423,9 @@ def test_batch_embedding(model_cache, n_dims: int, model_name: str) -> None:
         embeddings = np.stack(embeddings, axis=0)
 
         assert embeddings.shape == (len(docs), n_dims)
+        # a single text skips length sorting and must match its embedding in a batch
+        single = np.stack([next(iter(model.embed(doc))) for doc in docs[:2]])
+        assert np.allclose(embeddings[:2], single, atol=1e-5)
 
 
 @pytest.mark.parametrize("n_dims,model_name", [(384, "BAAI/bge-small-en-v1.5")])
@@ -511,3 +522,59 @@ def test_mixed_length_batch_with_fixed_padding(model_cache, model_name: str, dim
 
         embeddings = np.stack(list(model.embed(["hello world", "retrieval " * 200])), axis=0)
         assert embeddings.shape == (2, dim)
+
+
+@pytest.mark.parametrize("parallel", [None, 2])
+@pytest.mark.parametrize(
+    "model_name,token_budget,expected_shapes",
+    [
+        ("google/siglip2-base-patch16-224", 128, [(2, 64), (1, 64)]),
+        ("google/siglip2-base-patch16-224", 0, [(3, 64)]),
+        ("BAAI/bge-small-en-v1.5", 4, [(2, 2), (1, 1)]),
+    ],
+)
+def test_siglip_respects_padded_batch_token_budget(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    model_name: str,
+    token_budget: int,
+    expected_shapes: list[tuple[int, int]],
+    parallel: int | None,
+) -> None:
+    vocab = {"[PAD]": 0, "[UNK]": 1, "hello": 2, "world": 3, "again": 4}
+    tokenizer = Tokenizer(WordLevel(vocab, unk_token="[UNK]"))
+    tokenizer.pre_tokenizer = Whitespace()
+    tokenizer.save(str(tmp_path / "tokenizer.json"))
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps({"model_max_length": 64, "pad_token": "[PAD]"}), encoding="utf-8"
+    )
+    model = TextEmbedding(
+        model_name,
+        cache_dir=str(tmp_path),
+        specific_model_path=str(tmp_path),
+        providers=["CPUExecutionProvider"],
+        lazy_load=True,
+        max_batch_tokens=token_budget,
+    )
+    batch_shapes = []
+
+    def run(output_names, input_feed, run_options=None):  # type: ignore[no-untyped-def]
+        input_ids = input_feed["input_ids"]
+        batch_shapes.append(input_ids.shape)
+        output = np.zeros((len(input_ids), model.embedding_size), dtype=np.float32)
+        output[np.arange(len(input_ids)), input_ids[:, 0]] = 1
+        return [output]
+
+    session = SimpleNamespace(get_inputs=lambda: [SimpleNamespace(name="input_ids")], run=run)
+    monkeypatch.setattr(model.model, "model", session, raising=False)
+    # Exercise the real parallel batch planner without starting model workers.
+    pool = Mock()
+    pool.ordered_map.side_effect = lambda batches, **_: map(model.model.onnx_embed, batches)
+    monkeypatch.setattr(onnx_text_model, "ParallelWorkerPool", Mock(return_value=pool))
+
+    documents = ["hello", "world hello", "again"]
+    assert model.token_count(documents) == 4
+    embeddings = model.embed(iter(documents), parallel=parallel)
+    assert [embedding.argmax() for embedding in embeddings] == [2, 3, 4]
+    assert pool.ordered_map.called is (parallel is not None)
+    assert batch_shapes == expected_shapes
