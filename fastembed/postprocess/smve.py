@@ -17,72 +17,6 @@ from fastembed.sparse.sparse_embedding_base import SparseEmbedding
 TOKEN_CHUNK_SIZE = 256
 
 
-def _varint(value: int) -> bytes:
-    out = bytearray()
-    while value > 0x7F:
-        out.append(value & 0x7F | 0x80)
-        value >>= 7
-    out.append(value)
-    return bytes(out)
-
-
-def _proto(fields: list[tuple[int, int | str | bytes]]) -> bytes:
-    """Serialize a protobuf message given as (field number, value) pairs.
-
-    Ints (non-negative) are written as varints, strings and nested messages length-delimited.
-    """
-    out = bytearray()
-    for number, value in fields:
-        if isinstance(value, int):
-            out += _varint(number << 3) + _varint(value)
-        else:
-            data = value.encode() if isinstance(value, str) else value
-            out += _varint(number << 3 | 2) + _varint(len(data)) + data
-    return bytes(out)
-
-
-def _tensor_info(name: str, elem_type: int, dims: list[int | str]) -> bytes:
-    # ValueInfoProto(name, TypeProto(tensor_type(elem_type, TensorShapeProto(dim...))))
-    shape = _proto([(1, _proto([(2 if isinstance(dim, str) else 1, dim)])) for dim in dims])
-    return _proto([(1, name), (2, _proto([(1, _proto([(1, elem_type), (2, shape)]))]))])
-
-
-def top_k_projections_model() -> bytes:
-    """ONNX model taking tokens (n, dim), anchors (dim, width) and k (1,), returning the k largest
-    values of tokens @ anchors in each row and their column indices, in no particular order.
-
-    Serialized by hand, since fastembed does not depend on the onnx package. The field numbers are
-    those of https://github.com/onnx/onnx/blob/main/onnx/onnx.proto
-    """
-    float_type, int64_type, int_attribute = 1, 7, 2  # TensorProto.FLOAT, INT64, AttributeProto.INT
-    matmul = _proto([(1, "tokens"), (1, "anchors"), (2, "projections"), (4, "MatMul")])
-    top_k = _proto(
-        [
-            (1, "projections"),
-            (1, "k"),
-            (2, "values"),
-            (2, "indices"),
-            (4, "TopK"),
-            (5, _proto([(1, "axis"), (3, 1), (20, int_attribute)])),
-            (5, _proto([(1, "sorted"), (3, 0), (20, int_attribute)])),
-        ]
-    )
-    graph = _proto(
-        [
-            (1, matmul),
-            (1, top_k),
-            (2, "smve"),
-            (11, _tensor_info("tokens", float_type, ["tokens", "dim"])),
-            (11, _tensor_info("anchors", float_type, ["dim", "width"])),
-            (11, _tensor_info("k", int64_type, [1])),
-            (12, _tensor_info("values", float_type, ["tokens", "k"])),
-            (12, _tensor_info("indices", int64_type, ["tokens", "k"])),
-        ]
-    )
-    # ModelProto: IR version 7, the graph, opset 11 of the default domain
-    return _proto([(1, 7), (7, graph), (8, _proto([(2, 11)]))])
-
-
 def _fingerprint(*arrays: np.ndarray) -> str:
     """Short hash of random matrices, to tell whether a seed still generates the same numbers.
 
@@ -95,20 +29,111 @@ def _fingerprint(*arrays: np.ndarray) -> str:
     return digest.hexdigest()[:16]
 
 
-@functools.lru_cache
-def _top_k_session(threads: int | None, process_id: int) -> ort.InferenceSession:
-    """Session shared by all SMVE instances with the same thread count, created on first use.
-
-    The anchors are an input, so the session holds no state of its own, and SMVE instances, which
-    hold only numpy arrays, can be pickled. A forked process builds its own session: its parent's
-    session lost its worker threads in the fork and runs many times slower there.
+class TopKProjection:
     """
-    options = ort.SessionOptions()
-    if threads is not None:
-        options.intra_op_num_threads = threads
-    return ort.InferenceSession(
-        top_k_projections_model(), options, providers=["CPUExecutionProvider"]
-    )
+    Projects token vectors onto the anchors and keeps the k largest projections of each token.
+
+    This is most of SMVE's work, and it runs in onnxruntime: numpy picks the top k on one thread,
+    which made SMVE encoding 15 to 19 times slower on x86.
+
+    onnxruntime cannot run a single operator from Python, only a whole ONNX model, given as a file
+    or as bytes. Such a model is usually built with the onnx package, which fastembed does not
+    depend on. The model needed here is tiny (MatMul, then TopK), and an ONNX model is a protobuf
+    message, whose wire format is simple: each field is a tag (the field number and the wire type)
+    followed by a varint or a length-prefixed payload. So `model` writes the bytes directly, with
+    the field numbers of https://github.com/onnx/onnx/blob/main/onnx/onnx.proto
+
+    The anchors and k are inputs, so the model has no weights, and one session per thread count
+    serves every SMVE instance. SMVE instances hold no session and can be pickled. Each process
+    builds its own session: a forked process still has its parent's, but that one lost its worker
+    threads in the fork and runs many times slower there.
+    """
+
+    @classmethod
+    def run(
+        cls, tokens: np.ndarray, anchors: np.ndarray, k: int, threads: int | None
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Return the k largest values of tokens @ anchors in each row and their column indices,
+        in no particular order."""
+        values, indices = cls._session(threads, os.getpid()).run(
+            None, {"tokens": tokens, "anchors": anchors, "k": np.array([k], dtype=np.int64)}
+        )
+        return values, indices
+
+    @staticmethod
+    @functools.lru_cache
+    def _session(threads: int | None, process_id: int) -> ort.InferenceSession:
+        options = ort.SessionOptions()
+        if threads is not None:
+            options.intra_op_num_threads = threads
+        return ort.InferenceSession(
+            TopKProjection.model(), options, providers=["CPUExecutionProvider"]
+        )
+
+    @classmethod
+    def model(cls) -> bytes:
+        """ONNX model taking tokens (n, dim), anchors (dim, width) and k (1,), returning values
+        and indices of shape (n, k)."""
+        # TensorProto.FLOAT, TensorProto.INT64, AttributeProto.INT
+        float_type, int64_type, int_attribute = 1, 7, 2
+        message, tensor_info = cls._message, cls._tensor_info
+        matmul = message([(1, "tokens"), (1, "anchors"), (2, "projections"), (4, "MatMul")])
+        top_k = message(
+            [
+                (1, "projections"),
+                (1, "k"),
+                (2, "values"),
+                (2, "indices"),
+                (4, "TopK"),
+                (5, message([(1, "axis"), (3, 1), (20, int_attribute)])),
+                (5, message([(1, "sorted"), (3, 0), (20, int_attribute)])),
+            ]
+        )
+        graph = message(
+            [
+                (1, matmul),
+                (1, top_k),
+                (2, "smve"),
+                (11, tensor_info("tokens", float_type, ["tokens", "dim"])),
+                (11, tensor_info("anchors", float_type, ["dim", "width"])),
+                (11, tensor_info("k", int64_type, [1])),
+                (12, tensor_info("values", float_type, ["tokens", "k"])),
+                (12, tensor_info("indices", int64_type, ["tokens", "k"])),
+            ]
+        )
+        # ModelProto: IR version 7, the graph, opset 11 of the default domain
+        return message([(1, 7), (7, graph), (8, message([(2, 11)]))])
+
+    @classmethod
+    def _tensor_info(cls, name: str, elem_type: int, dims: list[int | str]) -> bytes:
+        # ValueInfoProto(name, TypeProto(tensor_type(elem_type, TensorShapeProto(dim...))))
+        message = cls._message
+        shape = message([(1, message([(2 if isinstance(dim, str) else 1, dim)])) for dim in dims])
+        return message([(1, name), (2, message([(1, message([(1, elem_type), (2, shape)]))]))])
+
+    @classmethod
+    def _message(cls, fields: list[tuple[int, int | str | bytes]]) -> bytes:
+        """Serialize a protobuf message given as (field number, value) pairs.
+
+        Ints (non-negative) are written as varints, strings and nested messages length-delimited.
+        """
+        out = bytearray()
+        for number, value in fields:
+            if isinstance(value, int):
+                out += cls._varint(number << 3) + cls._varint(value)
+            else:
+                data = value.encode() if isinstance(value, str) else value
+                out += cls._varint(number << 3 | 2) + cls._varint(len(data)) + data
+        return bytes(out)
+
+    @staticmethod
+    def _varint(value: int) -> bytes:
+        out = bytearray()
+        while value > 0x7F:
+            out.append(value & 0x7F | 0x80)
+            value >>= 7
+        out.append(value)
+        return bytes(out)
 
 
 class SMVE:
@@ -211,7 +236,6 @@ class SMVE:
         anchors = generator.standard_normal((dim, width)).astype(np.float32)
         self.anchors = anchors / np.linalg.norm(anchors, axis=0, keepdims=True)
         self.threads = threads if threads is not None else default_intra_op_threads()
-        self._k = np.array([k], dtype=np.int64)
 
     def __reduce__(self) -> tuple[Any, ...]:
         # pickle the settings, not the anchors: they take 4 * dim * width bytes (32 MiB for
@@ -420,15 +444,9 @@ class SMVE:
 
         sums = np.zeros(self.width, dtype=np.float64)
         counts = np.zeros(self.width, dtype=np.int64)
-        session = _top_k_session(self.threads, os.getpid())
         for start in range(0, len(vectors), TOKEN_CHUNK_SIZE):
-            values, indices = session.run(
-                None,
-                {
-                    "tokens": vectors[start : start + TOKEN_CHUNK_SIZE],
-                    "anchors": self.anchors,
-                    "k": self._k,
-                },
+            values, indices = TopKProjection.run(
+                vectors[start : start + TOKEN_CHUNK_SIZE], self.anchors, self.k, self.threads
             )
             sums += np.bincount(indices.ravel(), weights=values.ravel(), minlength=self.width)
             counts += np.bincount(indices.ravel(), minlength=self.width)
