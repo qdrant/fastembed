@@ -1,8 +1,9 @@
 from pathlib import Path
+from typing import IO
 
 import numpy as np
 import pytest
-from PIL import Image
+from PIL import Image, ImageFile
 
 from fastembed.image.transform.functional import normalize, resize
 from fastembed.image.transform.operators import (
@@ -118,6 +119,34 @@ def test_normalize_channel_count_mismatch_raises(
     image = np.zeros((3, 4, 4), dtype=np.float32)
     with pytest.raises(ValueError, match=expected):
         normalize(image, mean=mean, std=std)
+
+
+def test_open_image_closes_file_when_jpeg_decoding_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "truncated.jpeg"
+    Image.new("RGB", (128, 128)).save(path)
+    path.write_bytes(path.read_bytes()[:-32])
+
+    pillow_open = Image.open
+    opened_files: list[IO[bytes]] = []
+
+    def track_open(filename: Path) -> Image.Image:
+        image = pillow_open(filename)
+        assert isinstance(image, ImageFile.ImageFile)
+        assert image.fp is not None
+        opened_files.append(image.fp)
+        return image
+
+    monkeypatch.setattr(Image, "open", track_open)
+    try:
+        with pytest.raises(OSError, match="truncated"):
+            Compose([]).open_image(path)
+        assert len(opened_files) == 1
+        assert opened_files[0].closed
+    finally:
+        for file in opened_files:
+            file.close()
 
 
 @pytest.mark.parametrize(

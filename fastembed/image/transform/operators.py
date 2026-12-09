@@ -1,4 +1,5 @@
 import math
+from contextlib import ExitStack
 from typing import Any
 
 from PIL import Image, ImageOps
@@ -289,13 +290,16 @@ class Compose:
         """Open an image file; a JPEG is decoded at a lower resolution when the first resize
         would shrink it more than `DRAFT_MARGIN` times anyway, which skips most of the work of
         decoding a large photo."""
-        image = Image.open(path)
-        size = self._draft_size(image.size)
-        if size is not None:
-            image.draft(image.mode, size)  # a no-op for formats other than JPEG
-        # phone cameras store photos rotated, with an EXIF tag saying how to display them;
-        # this loads the pixels, so it must come after draft
-        ImageOps.exif_transpose(image, in_place=True)
+        with ExitStack() as stack:
+            image = stack.enter_context(Image.open(path))
+            size = self._draft_size(image.size)
+            if size is not None:
+                image.draft(image.mode, size)  # a no-op for formats other than JPEG
+            # phone cameras store photos rotated, with an EXIF tag saying how to display them;
+            # this loads the pixels, so it must come after draft
+            ImageOps.exif_transpose(image, in_place=True)
+            # On success, the caller takes ownership of the image.
+            stack.pop_all()
         return image
 
     def _draft_size(self, size: tuple[int, int]) -> tuple[int, int] | None:
