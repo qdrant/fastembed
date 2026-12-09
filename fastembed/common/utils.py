@@ -181,9 +181,8 @@ def define_cache_dir(cache_dir: str | None = None) -> Path:
     return cache_path
 
 
-# the process's cgroups, one "<hierarchy id>:<controllers>:<path>" line each, "0::<path>" for v2
+# the process's cgroups: "0::<path>" for v2, "<id>:<controllers>:<path>" for each v1 hierarchy
 PROC_SELF_CGROUP = Path("/proc/self/cgroup")
-# where the cgroup v2 hierarchy and the cgroup v1 cpu controller are mounted
 CGROUP_V2_ROOT = Path("/sys/fs/cgroup")
 CGROUP_V1_CPU_ROOT = Path("/sys/fs/cgroup/cpu")
 # the CPU quota of a cgroup: v2 keeps "<quota> <period>" in one file, v1 in two
@@ -258,60 +257,37 @@ def _core_count(cpus: Iterable[int] | None) -> int | None:
 
 
 def _cgroup_cpu_limit() -> int | None:
-    """Whole CPUs of the tightest cgroup v2 or v1 quota on the process's cgroup or its ancestors,
-    None without a quota or when none can be read.
-
-    The process's cgroup is the mount root only inside a cgroup namespace (most containers). On a
-    host it's nested, e.g. a systemd unit or slice with `CPUQuota=`, so its path is read from
-    /proc/self/cgroup. A quota on an ancestor limits the cgroups below it as well.
-    """
-    v2_path, v1_path = _own_cgroup_paths()
-    limits = [
-        _cpu_quota_limit(directory / CGROUP_V2_CPU_MAX)
-        for directory in _cgroup_dirs(CGROUP_V2_ROOT, v2_path)
-    ]
-    limits += [
-        _cpu_quota_limit(directory / CGROUP_V1_CPU_QUOTA, directory / CGROUP_V1_CPU_PERIOD)
-        for directory in _cgroup_dirs(CGROUP_V1_CPU_ROOT, v1_path)
-    ]
-    found = [limit for limit in limits if limit is not None]
-    return min(found) if found else None
+    """Whole CPUs of the tightest quota of the process's cgroup and its ancestors, else None."""
+    limits = [_cpu_quota_limit(directory) for directory in _cgroup_dirs()]
+    return min((limit for limit in limits if limit is not None), default=None)
 
 
-def _own_cgroup_paths() -> tuple[str, str]:
-    """The process's cgroup v2 path and cgroup v1 cpu controller path, "/" when not listed."""
-    v2_path = v1_path = "/"
+def _cgroup_dirs() -> list[Path]:
+    """The cgroup mounts, plus the process's nested cgroup and its ancestors, e.g. systemd units."""
+    dirs = [CGROUP_V2_ROOT, CGROUP_V1_CPU_ROOT]
     try:
         for line in PROC_SELF_CGROUP.read_text().splitlines():
             hierarchy, controllers, path = line.split(":", 2)
-            if hierarchy == "0" and not controllers:
-                v2_path = path
-            elif "cpu" in controllers.split(","):
-                v1_path = path
+            if hierarchy != "0" and "cpu" not in controllers.split(","):
+                continue
+            root = CGROUP_V2_ROOT if hierarchy == "0" else CGROUP_V1_CPU_ROOT
+            parts = [part for part in path.split("/") if part]
+            # a container's mount may be its own cgroup only, where the host path leads nowhere
+            if ".." not in parts and root.joinpath(*parts).is_dir():
+                dirs += [root.joinpath(*parts[:depth]) for depth in range(1, len(parts) + 1)]
     except Exception:  # noqa: BLE001, S110
         pass
-    return v2_path, v1_path
+    return dirs
 
 
-def _cgroup_dirs(root: Path, path: str) -> list[Path]:
-    """The directories of the cgroup `path` under `root` and of its ancestors, up to `root`."""
-    parts = [part for part in path.split("/") if part]
-    if ".." in parts:  # a cgroup outside this cgroup namespace, its quota can't be read
-        parts = []
-    return [root.joinpath(*parts[:depth]) for depth in range(len(parts), -1, -1)]
-
-
-def _cpu_quota_limit(quota_file: Path, period_file: Path | None = None) -> int | None:
-    """Whole CPUs of one cgroup's quota, the period in `quota_file` too when `period_file` is None.
-
-    None without a quota or when it can't be read.
-    """
+def _cpu_quota_limit(directory: Path) -> int | None:
+    """Whole CPUs of a cgroup's v2 or v1 quota, None without a quota or when it can't be read."""
     try:
-        if period_file is None:
-            quota, period = quota_file.read_text().split()
-        else:
-            quota = quota_file.read_text().strip()
-            period = period_file.read_text().strip()
+        try:
+            quota, period = (directory / CGROUP_V2_CPU_MAX).read_text().split()
+        except Exception:  # no cgroup v2, or a cpu.max that can't be parsed  # noqa: BLE001
+            quota = (directory / CGROUP_V1_CPU_QUOTA).read_text().strip()
+            period = (directory / CGROUP_V1_CPU_PERIOD).read_text().strip()
         if quota in CGROUP_NO_QUOTA:
             return None
         return max(1, int(quota) // int(period))
