@@ -1,7 +1,7 @@
 import itertools
 import json
 import warnings
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from multiprocessing import get_all_start_methods
 from pathlib import Path
 from typing import Any
@@ -212,6 +212,9 @@ class StaticTextEmbedding(TextEmbeddingBase):
     def _ensure_model(self) -> None:
         if self.embeddings is None or self.tokenizer is None:
             self.load_model()
+
+    def warmup(self, lengths: Sequence[int] | None = None) -> None:
+        self._ensure_model()
 
     def _token_ids(self, documents: list[str]) -> tuple[NDArray[np.int64], NDArray[np.int64]]:
         """Tokenize a batch into one flat id array plus the number of ids of each document."""

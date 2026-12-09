@@ -5,6 +5,8 @@ from collections.abc import Iterator
 
 import numpy as np
 import pytest
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
 
 from fastembed.common.safetensors_utils import load_safetensors
 from fastembed.text.static_embedding import SqrtTfStaticEmbedding, StaticTextEmbedding
@@ -120,6 +122,32 @@ def _write_safetensors(path, tensors: dict[str, tuple[str, list[int], bytes]]) -
         f.write(len(encoded).to_bytes(8, "little"))
         f.write(encoded)
         f.write(data)
+
+
+@pytest.mark.parametrize("model_name", [CI_MODEL, "Qdrant/constella-zero"])
+def test_warmup_loads_static_model(tmp_path, model_name: str) -> None:
+    model_dir = tmp_path / "model"
+    model_dir.mkdir()
+    tokenizer_path = model_dir / "tokenizer.json"
+    Tokenizer(WordLevel({"[UNK]": 0, "hello": 1}, unk_token="[UNK]")).save(str(tokenizer_path))
+    weights_path = model_dir / "model.safetensors"
+    dim = TextEmbedding.get_embedding_size(model_name)
+    embeddings = np.zeros((2, dim), dtype="<f4")
+    embeddings[1, 0] = 2
+    _write_safetensors(weights_path, {"embeddings": ("F32", [2, dim], embeddings.tobytes())})
+
+    model = TextEmbedding(
+        model_name, lazy_load=True, specific_model_path=str(model_dir), cache_dir=str(tmp_path)
+    )
+    model.warmup()
+    # Ensure embedding uses the weights and tokenizer already loaded by warmup.
+    tokenizer_path.unlink()
+    weights_path.unlink()
+    model.warmup()
+
+    expected = np.zeros(dim, dtype=np.float32)
+    expected[0] = 1
+    np.testing.assert_array_equal(next(iter(model.embed("hello"))), expected)
 
 
 @pytest.mark.parametrize("mmap", [True, False])
