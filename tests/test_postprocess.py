@@ -1,4 +1,5 @@
 import json
+import pickle
 
 import numpy as np
 import pytest
@@ -139,6 +140,8 @@ def test_muvera_dict_round_trip():
 SMVE_CANONICAL_INDICES = [2548, 2977, 4056]
 SMVE_CANONICAL_DOCUMENT_VALUES = [2.0736816, 2.0441308, 1.9088527]
 SMVE_CANONICAL_QUERY_VALUES = [6.221045, 6.1323924, 7.6354108]
+# Stored configs fail to load if the fingerprint of the default anchors changes.
+SMVE_CANONICAL_FINGERPRINT = "8c48b8a857076e75"
 
 
 def smve_reference(vectors: np.ndarray, anchors: np.ndarray, k: int, is_query: bool) -> np.ndarray:
@@ -159,6 +162,7 @@ def test_smve_canonical_values():
 
     for smve in (SMVE(dim=DIM), SMVE.from_multivector_model(model)):
         assert smve.embedding_size == 65536
+        assert smve.to_dict()["fingerprint"] == SMVE_CANONICAL_FINGERPRINT
         document = smve.process_document(multivector)
         query = smve.process_query(multivector)
         np.testing.assert_array_equal(document.indices, query.indices)
@@ -216,3 +220,32 @@ def test_smve_invalid_inputs_raise_value_error():
         smve.process_query(np.empty((0, 4)))
     with pytest.raises(ValueError, match="Expected vectors of shape"):
         smve.process_document(np.zeros((2, 5)))
+
+
+def test_smve_dict_and_pickle_round_trip():
+    rng = np.random.default_rng(0)
+    vectors = rng.standard_normal((20, 16)).astype(np.float32)
+
+    for center in (None, rng.standard_normal(16).astype(np.float32)):
+        smve = SMVE(dim=16, width=1024, k=8, center=center, random_seed=7)
+        config = json.loads(json.dumps(smve.to_dict()))
+        pickled = pickle.dumps(smve)
+        assert len(pickled) < smve.anchors.nbytes  # the anchors are rebuilt, not pickled
+
+        for restored in (SMVE.from_dict(config), pickle.loads(pickled)):
+            assert restored.to_dict() == config
+            for name in ("process_document", "process_query"):
+                expected = getattr(smve, name)(vectors)
+                result = getattr(restored, name)(vectors)
+                np.testing.assert_array_equal(result.indices, expected.indices)
+                np.testing.assert_array_equal(result.values, expected.values)
+
+
+def test_smve_from_dict_rejects_other_configs():
+    config = SMVE(dim=4, width=64, k=2).to_dict()
+    with pytest.raises(ValueError, match="fingerprint"):
+        SMVE.from_dict({**config, "fingerprint": "0" * 16})
+    with pytest.raises(ValueError, match="Expected an SMVE config"):
+        SMVE.from_dict({**config, "type": "muvera"})
+    with pytest.raises(ValueError, match="Expected an SMVE config"):
+        SMVE.from_dict({**config, "version": 2})

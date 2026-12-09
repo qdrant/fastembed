@@ -1,6 +1,8 @@
 import functools
+import hashlib
 import os
 from collections.abc import Iterable
+from typing import Any
 
 import numpy as np
 import onnxruntime as ort
@@ -13,6 +15,8 @@ from fastembed.sparse.sparse_embedding_base import SparseEmbedding
 # Bounds the (tokens, width) projection buffer, which onnxruntime keeps between calls:
 # 256 x 65536 float32 = 64 MiB
 TOKEN_CHUNK_SIZE = 256
+# Format version of the dicts exported by SMVE.to_dict
+CONFIG_VERSION = 1
 
 
 def _varint(value: int) -> bytes:
@@ -81,6 +85,18 @@ def top_k_projections_model() -> bytes:
     return _proto([(1, 7), (7, graph), (8, _proto([(2, 11)]))])
 
 
+def _fingerprint(*arrays: np.ndarray) -> str:
+    """Short hash of random matrices, to tell whether a seed still generates the same numbers.
+
+    numpy does not promise the same random numbers for a seed across its versions. The values are
+    hashed as float32, so that last-bit differences between platforms don't count.
+    """
+    digest = hashlib.sha256()
+    for array in arrays:
+        digest.update(np.ascontiguousarray(array, dtype="<f4").tobytes())
+    return digest.hexdigest()[:16]
+
+
 @functools.lru_cache
 def _top_k_session(threads: int | None, process_id: int) -> ort.InferenceSession:
     """Session shared by all SMVE instances with the same thread count, created on first use.
@@ -119,6 +135,10 @@ class SMVE:
     `compute_center`. Without it, every token lands on the same anchors and candidates are
     close to random. colbertv2.0 does slightly better without it.
 
+    Queries must be encoded with the same settings as the documents. `to_dict` exports them as a
+    JSON-compatible dict to store with the documents, such as in Qdrant collection metadata or in
+    a JSON file next to the index, and `from_dict` rebuilds the encoder from it.
+
     Based on https://www.topk.io/blog/20260311-smve-multi-vector-retrieval
 
     Attributes:
@@ -126,6 +146,7 @@ class SMVE:
         width (int): Number of anchors, the dimensionality of the sparse vectors
         k (int): Number of non-zero values kept per token
         center (NumpyArray | None): Vector subtracted from every token vector before projecting
+        random_seed (int): Seed of the random anchors
         anchors (np.ndarray): Random unit anchor vectors of shape (dim, width)
         threads (int | None): Number of threads of the onnxruntime session that projects the
             tokens and picks the top k
@@ -169,11 +190,84 @@ class SMVE:
         self.width = width
         self.k = k
         self.center = None if center is None else np.asarray(center, dtype=np.float32)
-        generator = np.random.default_rng(random_seed)
+        self.random_seed = random_seed
+        # an explicit bit generator, since default_rng may switch to another one in a future numpy
+        generator = np.random.Generator(np.random.PCG64(random_seed))
         anchors = generator.standard_normal((dim, width)).astype(np.float32)
         self.anchors = anchors / np.linalg.norm(anchors, axis=0, keepdims=True)
         self.threads = threads if threads is not None else default_intra_op_threads()
         self._k = np.array([k], dtype=np.int64)
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # pickle the settings, not the anchors: they take 4 * dim * width bytes (32 MiB for
+        # dim 128) and are rebuilt from the seed
+        return type(self).from_dict, (self.to_dict(), self.threads)
+
+    def to_dict(self) -> dict[str, Any]:
+        """
+        Export the settings that queries and documents must share as a JSON-compatible dict.
+
+        Store it with the encoded documents and rebuild the encoder with `from_dict` wherever
+        queries are encoded. The fingerprint identifies the random anchors, since numpy does not
+        promise to generate the same numbers for a seed in its later versions.
+
+        Returns:
+            dict[str, Any]: The type, format version, dim, width, k, random_seed, center (a list
+                of floats or None) and fingerprint
+
+        Example:
+            >>> metadata = {"smve": smve.to_dict()}  # Qdrant collection metadata
+            >>> smve = SMVE.from_dict(client.get_collection(name).config.metadata["smve"])
+        """
+        return {
+            "type": "smve",
+            "version": CONFIG_VERSION,
+            "dim": int(self.dim),
+            "width": int(self.width),
+            "k": int(self.k),
+            "random_seed": int(self.random_seed),
+            "center": None if self.center is None else self.center.tolist(),
+            "fingerprint": _fingerprint(self.anchors),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any], threads: int | None = None) -> "SMVE":
+        """
+        Rebuild an encoder from the settings exported by `to_dict`.
+
+        Args:
+            data (dict[str, Any]): The dict returned by `to_dict`, possibly after a JSON round
+                trip
+            threads (int | None, optional): Number of threads used to project the tokens and pick
+                the top k. Defaults to None, the same number as fastembed's models use.
+
+        Returns:
+            SMVE: An encoder producing the same sparse vectors as the exported one
+
+        Raises:
+            ValueError: If data is not an SMVE config of a supported version, or the anchors
+                generated from its seed differ from the exported ones
+        """
+        if data.get("type") != "smve" or data.get("version") != CONFIG_VERSION:
+            raise ValueError(
+                f"Expected an SMVE config of version {CONFIG_VERSION}, got type "
+                f"{data.get('type')!r} and version {data.get('version')!r}"
+            )
+        smve = cls(
+            dim=data["dim"],
+            width=data["width"],
+            k=data["k"],
+            center=data["center"],
+            random_seed=data["random_seed"],
+            threads=threads,
+        )
+        if _fingerprint(smve.anchors) != data["fingerprint"]:
+            raise ValueError(
+                f"The anchors generated from random_seed {data['random_seed']} do not match the "
+                "config's fingerprint: this numpy version generates other numbers for the seed. "
+                "Use the numpy version the documents were encoded with, or encode them again."
+            )
+        return smve
 
     @classmethod
     def from_multivector_model(
