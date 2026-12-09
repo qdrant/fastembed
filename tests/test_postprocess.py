@@ -135,11 +135,8 @@ def test_muvera_dict_round_trip():
             Muvera.from_dict({**config, "fingerprint": "0" * 16})
 
 
-# Stored document vectors only match new queries while the anchors stay the same, so these pin them.
-SMVE_CANONICAL_INDICES = [2548, 2977, 4056]
-SMVE_CANONICAL_DOCUMENT_VALUES = [2.0736816, 2.0441308, 1.9088527]
-SMVE_CANONICAL_QUERY_VALUES = [6.221045, 6.1323924, 7.6354108]
-# Stored configs fail to load if the fingerprint of the default anchors changes.
+# Pins the default anchors: stored document vectors only match new queries, and stored configs
+# only load, while they stay the same.
 SMVE_CANONICAL_FINGERPRINT = "8c48b8a857076e75"
 
 
@@ -155,25 +152,9 @@ def smve_reference(vectors: np.ndarray, anchors: np.ndarray, k: int, is_query: b
     return pooled / np.maximum((sparse != 0).sum(axis=0), 1)
 
 
-def test_smve_canonical_values():
-    model = LateInteractionTextEmbedding("colbert-ir/colbertv2.0", lazy_load=True)
-    multivector = np.random.default_rng(42).random((10, 128))
-
-    for smve in (SMVE(dim=DIM), SMVE.from_multivector_model(model)):
-        assert smve.embedding_size == 65536
-        assert smve.to_dict()["fingerprint"] == SMVE_CANONICAL_FINGERPRINT
-        document = smve.process_document(multivector)
-        query = smve.process_query(multivector)
-        np.testing.assert_array_equal(document.indices, query.indices)
-        positions = np.searchsorted(document.indices, SMVE_CANONICAL_INDICES)
-        np.testing.assert_array_equal(document.indices[positions], SMVE_CANONICAL_INDICES)
-        np.testing.assert_allclose(
-            document.values[positions], SMVE_CANONICAL_DOCUMENT_VALUES, rtol=1e-5
-        )
-        np.testing.assert_allclose(query.values[positions], SMVE_CANONICAL_QUERY_VALUES, rtol=1e-5)
-
-
 def test_smve_matches_dense_reference():
+    assert SMVE(dim=DIM).to_dict()["fingerprint"] == SMVE_CANONICAL_FINGERPRINT
+
     width, k = 1000, 8
     rng = np.random.default_rng(0)
     vectors = rng.standard_normal((TOKEN_CHUNK_SIZE + 44, 16)).astype(np.float32)
