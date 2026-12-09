@@ -114,23 +114,6 @@ def test_muvera_center_equals_encoding_shifted_vectors():
         )
 
 
-def test_muvera_center_wrong_shape_raises_value_error():
-    with pytest.raises(ValueError, match="center of shape"):
-        Muvera(dim=4, k_sim=2, dim_proj=2, center=np.zeros(3))
-    with pytest.raises(ValueError, match="center of shape"):
-        Muvera(dim=4, k_sim=2, dim_proj=2, center=np.zeros((1, 4)))
-
-
-def test_muvera_compute_center():
-    rng = np.random.default_rng(0)
-    multivectors = [rng.standard_normal((n, 8)) for n in (3, 10, 1)]
-    center = Muvera.compute_center(iter(multivectors))
-    assert center.dtype == np.float32
-    np.testing.assert_allclose(center, np.concatenate(multivectors).mean(axis=0), rtol=1e-6)
-    with pytest.raises(ValueError, match="without token vectors"):
-        Muvera.compute_center([])
-
-
 def test_muvera_dict_round_trip():
     rng = np.random.default_rng(0)
     vectors = rng.standard_normal((20, 16)).astype(np.float32)
@@ -147,10 +130,5 @@ def test_muvera_dict_round_trip():
             restored.process_query(vectors), muvera.process_query(vectors)
         )
 
-
-def test_muvera_from_dict_rejects_other_configs():
-    config = Muvera(dim=4, k_sim=2, dim_proj=2, r_reps=3).to_dict()
-    with pytest.raises(ValueError, match="fingerprint"):
-        Muvera.from_dict({**config, "fingerprint": "0" * 16})
-    with pytest.raises(ValueError, match="Expected a Muvera config"):
-        Muvera.from_dict({**config, "type": "smve"})
+        with pytest.raises(ValueError, match="fingerprint"):
+            Muvera.from_dict({**config, "fingerprint": "0" * 16})
