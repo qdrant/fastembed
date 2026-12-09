@@ -33,8 +33,11 @@ documents: list[str] = [
     "fastembed is supported by and maintained by Qdrant."
 ]
 embedding_model = TextEmbedding()
-embeddings: list[np.ndarray] = embedding_model.embed(documents)
+embeddings = list(embedding_model.embed(documents))
+print(embeddings[0].shape)  # (384,)
 ```
+
+`embed()` yields one embedding per document. For large inputs, iterate over the results to avoid keeping all embeddings in memory.
 
 ## Usage with Qdrant
 
