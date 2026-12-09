@@ -276,6 +276,22 @@ model = TextEmbedding(
 )
 ```
 
+## 📦 Batching and memory
+
+FastEmbed sorts texts by length, and each batch holds at most 2,048 padded tokens (the number of texts times the longest one), so memory stays flat with long and mixed-length inputs. Past 512 tokens, models with fewer attention heads get a larger budget. A text longer than the budget makes a batch of its own.
+
+The budget trades some speed on long texts for memory. On a 22-core CPU, `jinaai/jina-embeddings-v2-small-en` embeds 8,192-token texts about a third slower one at a time than four at a time, because its 8 attention heads leave cores idle. If you have the memory, raise the budget with `max_batch_tokens`. `max_batch_tokens=0` turns the budget off, and each batch then holds `batch_size` texts whatever their length.
+
+```python
+from fastembed import TextEmbedding
+
+# 4 texts of 8,192 tokens per batch: about 25 GB of RAM instead of 9 GB
+model = TextEmbedding(
+    model_name="jinaai/jina-embeddings-v2-small-en",
+    max_batch_tokens=16384,
+)
+```
+
 ## ⚡️ FastEmbed on a GPU
 
 FastEmbed supports running on GPU devices.
