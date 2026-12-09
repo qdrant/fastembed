@@ -247,5 +247,3 @@ def test_smve_from_dict_rejects_other_configs():
         SMVE.from_dict({**config, "fingerprint": "0" * 16})
     with pytest.raises(ValueError, match="Expected an SMVE config"):
         SMVE.from_dict({**config, "type": "muvera"})
-    with pytest.raises(ValueError, match="Expected an SMVE config"):
-        SMVE.from_dict({**config, "version": 2})

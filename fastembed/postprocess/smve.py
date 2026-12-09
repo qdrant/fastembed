@@ -15,8 +15,6 @@ from fastembed.sparse.sparse_embedding_base import SparseEmbedding
 # Bounds the (tokens, width) projection buffer, which onnxruntime keeps between calls:
 # 256 x 65536 float32 = 64 MiB
 TOKEN_CHUNK_SIZE = 256
-# Format version of the dicts exported by SMVE.to_dict
-CONFIG_VERSION = 1
 
 
 def _varint(value: int) -> bytes:
@@ -135,9 +133,26 @@ class SMVE:
     `compute_center`. Without it, every token lands on the same anchors and candidates are
     close to random. colbertv2.0 does slightly better without it.
 
-    Queries must be encoded with the same settings as the documents. `to_dict` exports them as a
-    JSON-compatible dict to store with the documents, such as in Qdrant collection metadata or in
-    a JSON file next to the index, and `from_dict` rebuilds the encoder from it.
+    SMVE does not hold a model: embed with the model yourself and pass the multi-vectors to
+    `process_document` and `process_query`. `from_multivector_model` only reads the model's
+    `embedding_size`. Queries must be encoded with the same settings as the documents, usually in
+    another process: `to_dict` exports them as a JSON-compatible dict to store with the documents,
+    and `from_dict` rebuilds the same encoder from it. The dict does not name the model, so store
+    the model name next to it.
+
+    Example:
+        >>> # indexing
+        >>> model = LateInteractionTextEmbedding("answerdotai/answerai-colbert-small-v1")
+        >>> documents = list(model.embed(texts))
+        >>> center = SMVE.compute_center(documents[:1000])
+        >>> smve = SMVE.from_multivector_model(model, center=center)
+        >>> sparse_documents = [smve.process_document(document) for document in documents]
+        >>> config = {"model": model.model_name, "smve": smve.to_dict()}
+        >>> # store config with the documents: Qdrant collection metadata, a JSON file, ...
+        >>> # querying, possibly in another process
+        >>> model = LateInteractionTextEmbedding(config["model"])
+        >>> smve = SMVE.from_dict(config["smve"])
+        >>> sparse_query = smve.process_query(next(model.query_embed("a question")))
 
     Based on https://www.topk.io/blog/20260311-smve-multi-vector-retrieval
 
@@ -212,16 +227,11 @@ class SMVE:
         promise to generate the same numbers for a seed in its later versions.
 
         Returns:
-            dict[str, Any]: The type, format version, dim, width, k, random_seed, center (a list
-                of floats or None) and fingerprint
-
-        Example:
-            >>> metadata = {"smve": smve.to_dict()}  # Qdrant collection metadata
-            >>> smve = SMVE.from_dict(client.get_collection(name).config.metadata["smve"])
+            dict[str, Any]: The type, dim, width, k, random_seed, center (a list of floats or
+                None) and fingerprint
         """
         return {
             "type": "smve",
-            "version": CONFIG_VERSION,
             "dim": int(self.dim),
             "width": int(self.width),
             "k": int(self.k),
@@ -235,6 +245,9 @@ class SMVE:
         """
         Rebuild an encoder from the settings exported by `to_dict`.
 
+        No model is needed: the dict holds the dimensionality. The query side still loads the same
+        model to embed the queries.
+
         Args:
             data (dict[str, Any]): The dict returned by `to_dict`, possibly after a JSON round
                 trip
@@ -245,14 +258,11 @@ class SMVE:
             SMVE: An encoder producing the same sparse vectors as the exported one
 
         Raises:
-            ValueError: If data is not an SMVE config of a supported version, or the anchors
-                generated from its seed differ from the exported ones
+            ValueError: If data is not an SMVE config, or the anchors generated from its seed
+                differ from the exported ones
         """
-        if data.get("type") != "smve" or data.get("version") != CONFIG_VERSION:
-            raise ValueError(
-                f"Expected an SMVE config of version {CONFIG_VERSION}, got type "
-                f"{data.get('type')!r} and version {data.get('version')!r}"
-            )
+        if data.get("type") != "smve":
+            raise ValueError(f"Expected an SMVE config, got type {data.get('type')!r}")
         smve = cls(
             dim=data["dim"],
             width=data["width"],
@@ -281,6 +291,8 @@ class SMVE:
     ) -> "SMVE":
         """
         Create an SMVE instance for the token vectors of a multi-vector embedding model.
+
+        Only the model's `embedding_size` is read; the model itself is not kept.
 
         Args:
             model (MultiVectorModel): A late interaction text or multimodal embedding model,
