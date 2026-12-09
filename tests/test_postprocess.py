@@ -154,5 +154,3 @@ def test_muvera_from_dict_rejects_other_configs():
         Muvera.from_dict({**config, "fingerprint": "0" * 16})
     with pytest.raises(ValueError, match="Expected a Muvera config"):
         Muvera.from_dict({**config, "type": "smve"})
-    with pytest.raises(ValueError, match="Expected a Muvera config"):
-        Muvera.from_dict({**config, "version": 2})

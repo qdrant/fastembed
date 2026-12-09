@@ -15,8 +15,6 @@ from fastembed.late_interaction_multimodal.late_interaction_multimodal_embedding
 MultiVectorModel = LateInteractionTextEmbeddingBase | LateInteractionMultimodalEmbeddingBase
 MAX_HAMMING_DISTANCE = 65  # 64 bits + 1
 POPCOUNT_LUT = np.array([x.bit_count() for x in range(256)], dtype=np.uint8)
-# Format version of the dicts exported by Muvera.to_dict
-CONFIG_VERSION = 1
 
 
 def _fingerprint(*arrays: np.ndarray) -> str:
@@ -115,9 +113,26 @@ class Muvera:
     `compute_center`. Without it, almost every token falls into the same few SimHash clusters and
     candidates are close to random. Leave it unset for colbertv2.0: centering makes it worse.
 
-    Queries must be encoded with the same settings as the documents. `to_dict` exports them as a
-    JSON-compatible dict to store with the documents, such as in Qdrant collection metadata or in
-    a JSON file next to the index, and `from_dict` rebuilds the encoder from it.
+    Muvera does not hold a model: embed with the model yourself and pass the multi-vectors to
+    `process_document` and `process_query`. `from_multivector_model` only reads the model's
+    `embedding_size`. Queries must be encoded with the same settings as the documents, usually in
+    another process: `to_dict` exports them as a JSON-compatible dict to store with the documents,
+    and `from_dict` rebuilds the same encoder from it. The dict does not name the model, so store
+    the model name next to it.
+
+    Example:
+        >>> # indexing
+        >>> model = LateInteractionTextEmbedding("answerdotai/answerai-colbert-small-v1")
+        >>> documents = list(model.embed(texts))
+        >>> center = Muvera.compute_center(documents[:1000])
+        >>> muvera = Muvera.from_multivector_model(model, center=center)
+        >>> encoded_documents = [muvera.process_document(document) for document in documents]
+        >>> config = {"model": model.model_name, "muvera": muvera.to_dict()}
+        >>> # store config with the documents: Qdrant collection metadata, a JSON file, ...
+        >>> # querying, possibly in another process
+        >>> model = LateInteractionTextEmbedding(config["model"])
+        >>> muvera = Muvera.from_dict(config["muvera"])
+        >>> encoded_query = muvera.process_query(next(model.query_embed("a question")))
 
     Attributes:
         k_sim (int): Number of SimHash functions per projection
@@ -205,16 +220,11 @@ class Muvera:
         promise to generate the same numbers for a seed in its later versions.
 
         Returns:
-            dict[str, Any]: The type, format version, dim, k_sim, dim_proj, r_reps, random_seed,
-                center (a list of floats or None) and fingerprint
-
-        Example:
-            >>> metadata = {"muvera": muvera.to_dict()}  # Qdrant collection metadata
-            >>> muvera = Muvera.from_dict(client.get_collection(name).config.metadata["muvera"])
+            dict[str, Any]: The type, dim, k_sim, dim_proj, r_reps, random_seed, center (a list
+                of floats or None) and fingerprint
         """
         return {
             "type": "muvera",
-            "version": CONFIG_VERSION,
             "dim": int(self.dim),
             "k_sim": int(self.k_sim),
             "dim_proj": int(self.dim_proj),
@@ -229,6 +239,9 @@ class Muvera:
         """
         Rebuild an encoder from the settings exported by `to_dict`.
 
+        No model is needed: the dict holds the dimensionality. The query side still loads the same
+        model to embed the queries.
+
         Args:
             data (dict[str, Any]): The dict returned by `to_dict`, possibly after a JSON round
                 trip
@@ -237,14 +250,11 @@ class Muvera:
             Muvera: An encoder producing the same encodings as the exported one
 
         Raises:
-            ValueError: If data is not a Muvera config of a supported version, or the random
-                matrices generated from its seed differ from the exported ones
+            ValueError: If data is not a Muvera config, or the random matrices generated from its
+                seed differ from the exported ones
         """
-        if data.get("type") != "muvera" or data.get("version") != CONFIG_VERSION:
-            raise ValueError(
-                f"Expected a Muvera config of version {CONFIG_VERSION}, got type "
-                f"{data.get('type')!r} and version {data.get('version')!r}"
-            )
+        if data.get("type") != "muvera":
+            raise ValueError(f"Expected a Muvera config, got type {data.get('type')!r}")
         muvera = cls(
             dim=data["dim"],
             k_sim=data["k_sim"],
@@ -277,7 +287,7 @@ class Muvera:
 
         This class method provides a convenient way to initialize a MUVERA
         that is compatible with a given multi-vector model by automatically extracting
-        the embedding dimensionality from the model.
+        the embedding dimensionality from the model. The model itself is not kept.
 
         Args:
             model (MultiVectorModel): A late interaction text or multimodal embedding model
