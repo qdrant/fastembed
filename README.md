@@ -265,7 +265,7 @@ If the required model files are missing from that cache, initialization with `lo
 
 ## ⚙️ ONNX Runtime options
 
-For ONNX-backed models, `threads` sets the number of threads for the ONNX Runtime session in the calling process. With `embed(..., parallel=N)`, each worker process uses one thread. The CPU memory arena is on by default. FastEmbed releases the arena memory after each run, so most workloads can keep it on. Set `enable_cpu_mem_arena=False` to turn the arena off. Benchmark runtime settings with your workload.
+For ONNX-backed models, `threads` sets the number of threads for the ONNX Runtime session in the calling process. With `embed(..., parallel=N)`, each worker process uses one thread. The CPU memory arena is on by default. FastEmbed releases the arena memory after calls with texts longer than 512 tokens, with batches larger than the default token budget, or with images, so most workloads can keep it on. Calls of shorter texts keep what they used, so the next call doesn't allocate it again. Set `enable_cpu_mem_arena=False` to turn the arena off. Benchmark runtime settings with your workload.
 
 ```python
 from fastembed import TextEmbedding

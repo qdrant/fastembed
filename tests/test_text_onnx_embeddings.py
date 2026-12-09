@@ -298,6 +298,7 @@ def test_arena_shrinkage(enable_cpu_mem_arena: bool) -> None:
         assert run_options.get_run_config_entry("memory.enable_memory_arena_shrinkage") == "cpu:0"
     else:
         assert run_options is None
+    model.model._kept_arena_tokens = 0  # every run grows the arenas
     calls = _record_run_options(model.model)
 
     embedding = next(iter(model.embed(["hello world"])))
@@ -319,6 +320,7 @@ def test_arena_shrinkage_without_arena() -> None:
     rejected = ort.RunOptions()
     rejected.add_run_config_entry("memory.enable_memory_arena_shrinkage", "cpu:0")
     model.model.run_options = rejected
+    model.model._kept_arena_tokens = 0
     calls = _record_run_options(model.model)
 
     embedding = next(iter(model.embed(["hello world"])))
@@ -334,6 +336,7 @@ def test_arena_shrinkage_once_per_window() -> None:
     model = TextEmbedding("BAAI/bge-small-en-v1.5", providers=["CPUExecutionProvider"])
     run_options = model.model.run_options
     assert run_options is not None
+    model.model._kept_arena_tokens = 0
     calls = _record_run_options(model.model)
     pulled = 0
 
@@ -352,6 +355,27 @@ def test_arena_shrinkage_once_per_window() -> None:
     assert calls == [None] * 7 + [run_options]
     assert len(list(embeddings)) == 12
     assert calls == ([None] * 7 + [run_options]) * 2 + [None] * 3 + [run_options]
+    if os.getenv("CI"):
+        delete_model_cache(model.model._model_dir)
+
+
+def test_arena_shrinkage_after_large_runs() -> None:
+    # no token budget, so 5 texts of 512 tokens make one batch past the 2048 kept tokens
+    model = TextEmbedding(
+        "BAAI/bge-small-en-v1.5", providers=["CPUExecutionProvider"], max_batch_tokens=0
+    )
+    run_options = model.model.run_options
+    assert run_options is not None
+    calls = _record_run_options(model.model)
+    short, long = ["hello world"] * 5, ["hello world " * 300] * 5
+
+    for documents in (short, long, short, long + short):
+        assert len(list(model.embed(documents, batch_size=5))) == len(documents)
+    # once after loading, then after the long batches, which run first in the last call's window
+    assert calls == [run_options, run_options, None, None, run_options]
+    assert model.model._grows_arenas({"input_ids": np.zeros((1, 513))})
+    assert not model.model._grows_arenas({"input_ids": np.zeros((4, 512))})
+    assert model.model._grows_arenas({"pixel_values": np.zeros((1, 3, 2, 2))})
     if os.getenv("CI"):
         delete_model_cache(model.model._model_dir)
 
