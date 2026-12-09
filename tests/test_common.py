@@ -3,6 +3,10 @@ import pkgutil
 
 import numpy as np
 import pytest
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
+from tokenizers.pre_tokenizers import Whitespace
+from tokenizers.processors import TemplateProcessing
 
 import fastembed
 from fastembed import (
@@ -14,7 +18,9 @@ from fastembed import (
     list_supported_models,
 )
 from fastembed.common.model_management import ModelManagement
+from fastembed.common.onnx_model import OnnxModel
 from fastembed.common.utils import (
+    TokenBatch,
     iter_batch,
     iter_length_sorted_windows,
     last_token_pooling,
@@ -145,3 +151,43 @@ def test_length_sorted_windows_count_each_window_in_one_call():
         [([3, 1], ["dddd", "bbb"]), ([2, 0], ["cc", "a"])],
         [([4, 6], ["eeeee", "gg"]), ([5], ["f"])],
     ]
+
+
+@pytest.mark.parametrize("length", [None, 13])
+@pytest.mark.parametrize("direction", ["right", "left"])
+def test_token_batch_pads_like_the_tokenizer(direction: str, length: int | None) -> None:
+    words = ["the", "a", "quick", "brown", "fox", "jumps", "over", "lazy", "dog"]
+    vocab = {"[PAD]": 0, "[UNK]": 1, "[CLS]": 2, "[SEP]": 3}
+    vocab.update({word: i + 4 for i, word in enumerate(words)})
+    tokenizer = Tokenizer(WordLevel(vocab, unk_token="[UNK]"))
+    tokenizer.pre_tokenizer = Whitespace()
+    tokenizer.post_processor = TemplateProcessing(
+        single="[CLS] $A [SEP]",
+        pair="[CLS] $A [SEP] $B:1 [SEP]:1",
+        special_tokens=[("[CLS]", 2), ("[SEP]", 3)],
+    )
+    tokenizer.enable_padding(
+        direction=direction,
+        pad_id=0,
+        pad_token="[PAD]",
+        pad_type_id=1,
+        pad_to_multiple_of=4,
+        length=length,
+    )
+    texts = ["the quick brown fox jumps over the lazy dog", "", "a dog", "a fox over the dog"]
+    pairs = [("the fox", text) for text in texts]
+
+    for items, type_ids in ((texts, False), (pairs, True)):
+        encoded = OnnxModel._encode_window(tokenizer, items, type_ids=type_ids, batch_size=3)
+        batch = [3, 1, 2]
+        input_ids, attention_mask, token_type_ids = TokenBatch.from_encoded(
+            [encoded[i] for i in batch], tokenizer.padding
+        ).pad()
+        expected = tokenizer.encode_batch([items[i] for i in batch])
+
+        assert np.array_equal(input_ids, [e.ids for e in expected])
+        assert np.array_equal(attention_mask, [e.attention_mask for e in expected])
+        if type_ids:
+            assert np.array_equal(token_type_ids, [e.type_ids for e in expected])
+        else:
+            assert token_type_ids is None

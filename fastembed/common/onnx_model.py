@@ -5,9 +5,10 @@ import platform
 import sys
 import threading
 import warnings
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
-from functools import cache, cached_property
+from functools import cache, cached_property, partial
+from itertools import chain
 from pathlib import Path
 from typing import Any, Generic, TypeVar
 
@@ -22,9 +23,14 @@ from fastembed.common.onnx_external_data import ONNX_SNAPSHOTS_DIR, link_externa
 from fastembed.common.types import Device, NumpyArray, OnnxProvider
 from fastembed.common.utils import (
     MAX_BATCH_TOKENS,
+    TokenBatch,
     allowed_core_count,
     available_core_count,
     available_cpu_count,
+    iter_batch,
+    iter_encoded_windows,
+    iter_length_sorted_windows,
+    padded_length,
 )
 from fastembed.parallel_processor import Worker
 
@@ -372,6 +378,62 @@ class OnnxModel(Generic[T]):
         finally:
             # a batch that was yielded but never ran must not defer another call's shrinkage
             self._run_state().defer_shrinkage = False
+
+    def _length_sorted_batches(
+        self,
+        items: Iterable[Any],
+        batch_size: int,
+        token_counts: Callable[[list[Any]], list[int]],
+        tokenizer: Tokenizer | None = None,
+        type_ids: bool = False,
+        parallel: bool = False,
+    ) -> Iterable[tuple[list[int], Any]]:
+        """With the tokenizer embedding uses, batches are the encodings that counted their tokens."""
+        budget: dict[str, Any] = {
+            "max_batch_tokens": self._batch_token_budget(),
+            "attention_heads": self._attention_heads,
+            "unbudgeted_length": 0 if parallel else self._unbudgeted_length(),
+        }
+        windows: Iterable[list[tuple[list[int], Any]]]
+        if tokenizer is None:
+
+            def padded_counts(chunk: list[Any]) -> list[int]:
+                counts = token_counts(chunk)  # loads the tokenizer with lazy_load
+                padding = self.tokenizer.padding if self.tokenizer is not None else None
+                return [padded_length(count, padding) for count in counts]
+
+            windows = iter_length_sorted_windows(items, batch_size, padded_counts, **budget)
+        else:
+            padding = tokenizer.padding
+            assert padding is not None
+            encode = partial(self._encode_window, tokenizer, type_ids=type_ids)
+            windows = (
+                [
+                    (indices, TokenBatch.from_encoded(encoded, padding))
+                    for indices, encoded in window
+                ]
+                for window in iter_encoded_windows(
+                    items, batch_size, encode, padding=padding, **budget
+                )
+            )
+        return chain.from_iterable(windows) if parallel else self._shrink_at_window_ends(windows)
+
+    @staticmethod
+    def _encode_window(
+        tokenizer: Tokenizer, items: list[Any], type_ids: bool = False, batch_size: int = 256
+    ) -> list[NDArray[np.int32]]:
+        left = tokenizer.padding is not None and tokenizer.padding["direction"] == "left"
+        encoded: list[NDArray[np.int32]] = []
+        for batch in iter_batch(items, batch_size):
+            for encoding in tokenizer.encode_batch_fast(batch):
+                length = sum(encoding.attention_mask)
+                tokens = slice(len(encoding) - length, None) if left else slice(length)
+                ids = encoding.ids[tokens]
+                if type_ids:
+                    encoded.append(np.array((ids, encoding.type_ids[tokens]), dtype=np.int32).T)
+                else:
+                    encoded.append(np.array(ids, dtype=np.int32))
+        return encoded
 
     def _run_model_with_shrinkage(
         self, output_names: list[str] | None, onnx_input: dict[str, Any]

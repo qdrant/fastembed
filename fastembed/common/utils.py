@@ -3,10 +3,11 @@ import re
 import sys
 import tempfile
 import unicodedata
-from collections.abc import Callable, Iterable
-from itertools import islice
+from collections.abc import Callable, Iterable, Sized
+from dataclasses import dataclass
+from itertools import chain, islice
 from pathlib import Path
-from typing import TypeVar
+from typing import Any, TypeVar
 
 import numpy as np
 from numpy.typing import NDArray
@@ -14,6 +15,7 @@ from numpy.typing import NDArray
 from fastembed.common.types import NumpyArray
 
 T = TypeVar("T")
+E = TypeVar("E", bound=Sized)
 
 
 def normalize(input_array: NumpyArray, p: int = 2, dim: int = 1, eps: float = 1e-12) -> NumpyArray:
@@ -85,7 +87,7 @@ def iter_batch(iterable: Iterable[T], size: int) -> Iterable[list[T]]:
     return batches()
 
 
-# padded tokens per batch, see `iter_length_sorted_batches`
+# padded tokens per batch, see `iter_length_sorted_windows`
 MAX_BATCH_TOKENS = 2048
 # texts longer than this get a budget scaled by the model's attention heads
 ATTENTION_LENGTH = 512
@@ -143,19 +145,73 @@ def iter_length_sorted_windows(
         offset += len(window)
 
 
-def iter_length_sorted_batches(
+def iter_encoded_windows(
     texts: Iterable[T],
     batch_size: int,
-    token_counts: Callable[[list[T]], list[int]],
+    encode: Callable[[list[T]], list[E]],
     window_batches: int = 8,
     max_batch_tokens: int | None = None,
     attention_heads: int | None = None,
-) -> Iterable[tuple[list[int], list[T]]]:
-    """The batches of `iter_length_sorted_windows`, one at a time."""
-    for window in iter_length_sorted_windows(
-        texts, batch_size, token_counts, window_batches, max_batch_tokens, attention_heads
-    ):
-        yield from window
+    unbudgeted_length: int = 0,
+    padding: dict[str, Any] | None = None,
+) -> Iterable[list[tuple[list[int], list[E]]]]:
+    """`iter_length_sorted_windows` over each window's encodings, counting their padded lengths."""
+    if batch_size < 1:
+        raise ValueError(f"batch_size must be >= 1, got {batch_size}")
+    windows = (encode(window) for window in iter_batch(texts, batch_size * window_batches))
+    return iter_length_sorted_windows(
+        chain.from_iterable(windows),
+        batch_size,
+        lambda window: [padded_length(len(encoding), padding) for encoding in window],
+        window_batches,
+        max_batch_tokens,
+        attention_heads,
+        unbudgeted_length,
+    )
+
+
+def padded_length(length: int, padding: dict[str, Any] | None) -> int:
+    """The width the tokenizer pads a batch whose longest text has `length` tokens to."""
+    if not padding:
+        return length
+    # a fixed length, e.g. SigLIP's 64, pads every batch to at least that
+    length = max(length, padding.get("length") or 0)
+    if multiple := padding.get("pad_to_multiple_of"):
+        length = -(-length // multiple) * multiple
+    return length
+
+
+@dataclass(frozen=True)
+class TokenBatch:
+    """Unpadded token ids of a batch, rows of (id, type id) for pairs, padded as `padding` says."""
+
+    tokens: NDArray[np.int32]
+    lengths: NDArray[np.int64]
+    padding: dict[str, Any]
+
+    @classmethod
+    def from_encoded(
+        cls, encoded: list[NDArray[np.int32]], padding: dict[str, Any]
+    ) -> "TokenBatch":
+        lengths = np.array([len(tokens) for tokens in encoded], dtype=np.int64)
+        return cls(np.concatenate(encoded), lengths, padding)
+
+    def pad(self) -> tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.int64] | None]:
+        width = padded_length(int(self.lengths.max(initial=0)), self.padding)
+        positions = np.arange(width)
+        if self.padding.get("direction") == "left":
+            mask = positions >= width - self.lengths[:, None]
+        else:
+            mask = positions < self.lengths[:, None]
+        input_ids = np.full(mask.shape, self.padding["pad_id"], dtype=np.int64)
+        type_ids = None
+        if self.tokens.ndim == 1:
+            input_ids[mask] = self.tokens
+        else:
+            input_ids[mask] = self.tokens[:, 0]
+            type_ids = np.full(mask.shape, self.padding["pad_type_id"], dtype=np.int64)
+            type_ids[mask] = self.tokens[:, 1]
+        return input_ids, mask.astype(np.int64), type_ids
 
 
 def restore_order(indexed_outputs: Iterable[tuple[list[int], Iterable[T]]]) -> Iterable[T]:

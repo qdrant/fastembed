@@ -92,6 +92,14 @@ class Colbert(LateInteractionTextEmbeddingBase, OnnxTextModel[NumpyArray]):
             else self._tokenize_query(query=next(iter(documents)))
         )
 
+    def _batch_tokenizer(self, is_doc: bool = True, **kwargs: Any) -> Tokenizer | None:
+        # documents are encoded by the tokenizer alone, `_preprocess_onnx_input` adds the marker
+        own = (
+            type(self).tokenize is Colbert.tokenize
+            and type(self).onnx_embed is OnnxTextModel.onnx_embed
+        )
+        return self.tokenizer if is_doc and own else None
+
     def _tokenize_query(self, query: str) -> list[Encoding]:
         assert self.query_tokenizer is not None
         encoded = self.query_tokenizer.encode_batch([query])
