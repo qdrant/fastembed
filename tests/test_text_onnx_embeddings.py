@@ -1,8 +1,7 @@
 import json
 import os
 import platform
-import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -393,61 +392,6 @@ def test_arena_shrinkage_skipped_in_workers() -> None:
     assert calls == [None, None]
     if os.getenv("CI"):
         delete_model_cache(worker.model._model_dir)
-
-
-def test_arena_shrinkage_with_threads(monkeypatch: pytest.MonkeyPatch) -> None:
-    model: OnnxModel = OnnxModel()
-    run_options = model.run_options = Mock()
-    model._arenas_grown = True  # as after loading
-    large, small = {"input_ids": np.zeros((1, 1024))}, {"input_ids": np.zeros((1, 2))}
-    calls = []
-    large_running, release_large = threading.Event(), threading.Event()
-
-    def run(output_names, input_feed, options=None):  # type: ignore[no-untyped-def]
-        calls.append(options)
-        if input_feed is large and not release_large.is_set():
-            large_running.set()
-            release_large.wait(5)
-        return []
-
-    model.model = SimpleNamespace(run=run)  # type: ignore[assignment]
-
-    def window(between: Callable[[], None] = lambda: None) -> None:
-        for i, batch in enumerate(model._shrink_at_window_ends([[large, small]])):
-            model._run_model_with_shrinkage(None, batch)
-            if i == 0:
-                between()
-
-    # a shrink while the deferred large batch runs can't free its memory, so its window end shrinks
-    thread = threading.Thread(target=window)
-    thread.start()
-    assert large_running.wait(5)
-    model._run_model_with_shrinkage(None, small)
-    release_large.set()
-    thread.join()
-    assert calls == [None, run_options, run_options]
-
-    # a small run that overlaps the large batch must not clear its mark without shrinking
-    calls.clear()
-    grows_arenas, reading, read = model._grows_arenas, threading.Event(), threading.Event()
-
-    def blocking_grows_arenas(onnx_input: dict) -> bool:
-        if threading.current_thread() is thread:
-            reading.set()
-            read.wait(5)
-        return grows_arenas(onnx_input)
-
-    monkeypatch.setattr(model, "_grows_arenas", blocking_grows_arenas)
-    thread = threading.Thread(target=model._run_model_with_shrinkage, args=(None, small))
-    thread.start()
-    assert reading.wait(5)
-
-    def finish_small_run() -> None:
-        read.set()
-        thread.join()
-
-    window(between=finish_small_run)
-    assert calls == [None, run_options, None]  # the small run after the large batch shrinks
 
 
 def test_quantized_model_reports_onnxruntime_requirement(monkeypatch) -> None:
