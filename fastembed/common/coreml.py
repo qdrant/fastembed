@@ -72,10 +72,7 @@ class CoreMLRunner:
         # the shape of one input without tokens, e.g. an image's (3, 224, 224)
         self.item_shape = tuple(item_shape or ())
         self.model_path = str(model_path)
-        # onnxruntime keys its compiled models by the model file's path, so does this folder
-        self.cache_dir = (
-            Path(cache_dir) / hashlib.sha256(self.model_path.encode()).hexdigest()[:16]
-        )
+        self.cache_dir = Path(cache_dir)
         self.cpu_run = cpu_run or cpu_session.run
         self.cpu_max_tokens = cpu_max_tokens
         self.options = options
@@ -333,6 +330,10 @@ class CoreMLMixin(OnnxModel[T], ModelManagement[D]):
         except OSError:
             model_path = self._coreml_dir / model_file
         assert self.model is not None and self.cache_dir
+        files = [self._coreml_dir / name for name in (model_file, *additional_files)]
+        stats = [(stat.st_size, stat.st_mtime_ns, stat.st_ino) for stat in map(os.stat, files)]
+        # onnxruntime reuses a compiled model by its path alone, so the folder changes with the files
+        key = hashlib.sha256(repr((str(model_path), stats)).encode()).hexdigest()[:16]
         tokenizer = getattr(self, "tokenizer", None)
         options = coreml_options(self.providers)  # type: ignore[arg-type]
         cache_dir = Path(
@@ -347,7 +348,7 @@ class CoreMLMixin(OnnxModel[T], ModelManagement[D]):
             )
         self._coreml_runner = CoreMLRunner(
             model_path=model_path,
-            cache_dir=cache_dir / self.model_name.replace("/", "--"),
+            cache_dir=cache_dir / self.model_name.replace("/", "--") / key,
             cpu_session=self.model,
             options=options,
             max_length=(tokenizer.truncation or {}).get("max_length") if tokenizer else None,
