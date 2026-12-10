@@ -1,7 +1,5 @@
 import functools
-import hashlib
 import os
-from collections.abc import Iterable
 from typing import Any
 
 import numpy as np
@@ -10,23 +8,12 @@ import onnxruntime as ort
 from fastembed.common.onnx_model import default_intra_op_threads
 from fastembed.common.types import NumpyArray
 from fastembed.postprocess.muvera import MultiVectorModel
+from fastembed.postprocess.utils import compute_center, fingerprint, validate_center
 from fastembed.sparse.sparse_embedding_base import SparseEmbedding
 
 # Bounds the (tokens, width) projection buffer, which onnxruntime keeps between calls:
 # 256 x 65536 float32 = 64 MiB
 TOKEN_CHUNK_SIZE = 256
-
-
-def _fingerprint(*arrays: np.ndarray) -> str:
-    """Short hash of random matrices, to tell whether a seed still generates the same numbers.
-
-    numpy does not promise the same random numbers for a seed across its versions. The values are
-    hashed as float32, so that last-bit differences between platforms don't count.
-    """
-    digest = hashlib.sha256()
-    for array in arrays:
-        digest.update(np.ascontiguousarray(array, dtype="<f4").tobytes())
-    return digest.hexdigest()[:16]
 
 
 class TopKProjection:
@@ -223,13 +210,11 @@ class SMVE:
         """
         if not 1 <= k <= width:
             raise ValueError(f"k must be between 1 and width ({width}), got {k}")
-        if center is not None and np.shape(center) != (dim,):
-            raise ValueError(f"Expected center of shape ({dim},), got {np.shape(center)}")
 
         self.dim = dim
         self.width = width
         self.k = k
-        self.center = None if center is None else np.asarray(center, dtype=np.float32)
+        self.center = validate_center(center, dim)
         self.random_seed = random_seed
         # an explicit bit generator, since default_rng may switch to another one in a future numpy
         generator = np.random.Generator(np.random.PCG64(random_seed))
@@ -261,7 +246,7 @@ class SMVE:
             "k": int(self.k),
             "random_seed": int(self.random_seed),
             "center": None if self.center is None else self.center.tolist(),
-            "fingerprint": _fingerprint(self.anchors),
+            "fingerprint": fingerprint(self.anchors),
         }
 
     @classmethod
@@ -295,7 +280,7 @@ class SMVE:
             random_seed=data["random_seed"],
             threads=threads,
         )
-        if _fingerprint(smve.anchors) != data["fingerprint"]:
+        if fingerprint(smve.anchors) != data["fingerprint"]:
             raise ValueError(
                 f"The anchors generated from random_seed {data['random_seed']} do not match the "
                 "config's fingerprint: this numpy version generates other numbers for the seed. "
@@ -349,33 +334,7 @@ class SMVE:
             threads=threads,
         )
 
-    @staticmethod
-    def compute_center(multivectors: Iterable[NumpyArray]) -> NumpyArray:
-        """
-        Compute the mean token vector over document multi-vectors.
-
-        Take the documents from the corpus that will be searched: a sample of a few hundred is
-        enough, while a center from another corpus loses part of the recall. The mean is taken
-        over all tokens, so longer documents weigh more.
-
-        Args:
-            multivectors (Iterable[NumpyArray]): Document multi-vectors of shape (n_tokens, dim)
-
-        Returns:
-            NumpyArray: Mean token vector of shape (dim,)
-
-        Raises:
-            ValueError: If there are no token vectors
-        """
-        total: np.ndarray | None = None
-        count = 0
-        for vectors in multivectors:
-            token_sum = np.asarray(vectors, dtype=np.float64).sum(axis=0)
-            total = token_sum if total is None else total + token_sum
-            count += len(vectors)
-        if total is None or count == 0:
-            raise ValueError("Cannot compute a center without token vectors")
-        return (total / count).astype(np.float32)
+    compute_center = staticmethod(compute_center)
 
     @property
     def embedding_size(self) -> int:
