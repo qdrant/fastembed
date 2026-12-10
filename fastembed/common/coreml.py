@@ -1,4 +1,6 @@
+import hashlib
 import os
+import shutil
 import threading
 import time
 import warnings
@@ -70,7 +72,10 @@ class CoreMLRunner:
         # the shape of one input without tokens, e.g. an image's (3, 224, 224)
         self.item_shape = tuple(item_shape or ())
         self.model_path = str(model_path)
-        self.cache_dir = Path(cache_dir)
+        # onnxruntime keys its compiled models by the model file's path, so does this folder
+        self.cache_dir = (
+            Path(cache_dir) / hashlib.sha256(self.model_path.encode()).hexdigest()[:16]
+        )
         self.cpu_run = cpu_run or cpu_session.run
         self.cpu_max_tokens = cpu_max_tokens
         self.options = options
@@ -100,9 +105,20 @@ class CoreMLRunner:
             # onnxruntime compiles into a temporary directory instead
             return create(self.options)
         try:
-            if not cache.exists():
+            cached = cache.exists()
+            if not cached:
                 logger.info(f"Compiling {self.model_path} for CoreML into {cache}")
-            return create({**self.options, "ModelCacheDirectory": str(cache)})
+            try:
+                return create({**self.options, "ModelCacheDirectory": str(cache)})
+            except Exception as error:
+                if not cached:
+                    raise
+                # e.g. macOS deleted some of its files, as it does in the temporary directory
+                logger.warning(
+                    f"Could not load the CoreML cache {cache}, compiling again: {error}"
+                )
+                shutil.rmtree(cache, ignore_errors=True)
+                return create({**self.options, "ModelCacheDirectory": str(cache)})
         finally:
             os.close(lock)
 
@@ -154,8 +170,8 @@ class CoreMLRunner:
             }
             self.session(length).run(None, feed)
             logger.info(
-                f"Loaded CoreML length {length} in {time.perf_counter() - start:.1f} s, "
-                f"{len(pending) - number} left"
+                f"Loaded CoreML {f'length {length}' if length else 'model'} in "
+                f"{time.perf_counter() - start:.1f} s, {len(pending) - number} left"
             )
 
     def _warmup_input(self, model_input: Any, length: int) -> NumpyArray:
@@ -253,19 +269,29 @@ class CoreMLMixin(OnnxModel[T], ModelManagement[D]):
 
     def _init_coreml(self, lengths: Sequence[int] | None) -> None:
         self._coreml_lengths = lengths
-        if not requests_coreml(self.providers) or self._specific_model_path:
+        if not requests_coreml(self.providers):
             return
         if COREML_PROVIDER not in ort.get_available_providers():
             return  # loading the model raises that the provider isn't available
         coreml = self.model_description.coreml
         if coreml is None:
-            warnings.warn(
-                f"{self.model_name} has no CoreML support, CoreML may run it slower than the CPU",
-                stacklevel=3,
-            )
-            return
+            return  # `_load_onnx_model` runs it on the CPU
         if coreml.sources is None:
             self._coreml_dir = self._model_dir
+            return
+        if self._specific_model_path:
+            coreml_file = coreml.model_file or self.model_description.model_file
+            if (self._model_dir / coreml_file).is_file():
+                self._coreml_dir = self._model_dir
+                return
+            # the model's own export uses fused operators CoreML can't run, it's slower than the CPU
+            warnings.warn(
+                f"{self._specific_model_path} has no {coreml_file}, the export of {self.model_name} "
+                f"that runs on CoreML (from {coreml.sources.hf}), so the model runs on the CPU. Add "
+                "that file to the folder to run it on CoreML",
+                stacklevel=3,
+            )
+            self.providers = ["CPUExecutionProvider"]
             return
         export = replace(
             self.model_description,

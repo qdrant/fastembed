@@ -2,6 +2,7 @@ import os
 from contextlib import contextmanager
 
 import numpy as np
+import onnxruntime as ort
 import pytest
 
 from fastembed.sparse.bm25 import Bm25
@@ -429,6 +430,17 @@ def test_if_splade_query_embed_is_inference_free() -> None:
 
     if is_ci:
         delete_model_cache(model.model._model_dir)
+
+
+@pytest.mark.skipif(
+    "CoreMLExecutionProvider" not in ort.get_available_providers(), reason="needs CoreML"
+)
+def test_coreml_without_support_runs_on_cpu() -> None:
+    with pytest.warns(UserWarning, match="has no CoreML support"):
+        model = SparseTextEmbedding(
+            "Qdrant/bm42-all-minilm-l6-v2-attentions", providers=["CoreMLExecutionProvider"]
+        )
+    assert model.model.model.get_providers() == ["CPUExecutionProvider"]
 
 
 @pytest.mark.parametrize("model_name", ["prithivida/Splade_PP_en_v1"])

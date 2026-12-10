@@ -39,7 +39,6 @@ supported_onnx_models: list[DenseModelDescription] = [
         size_in_GB=0.82,
         sources=ModelSource(hf="Qdrant/Unicom-ViT-B-16"),
         model_file="model.onnx",
-        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="Qdrant/Unicom-ViT-B-32",
@@ -49,7 +48,6 @@ supported_onnx_models: list[DenseModelDescription] = [
         size_in_GB=0.48,
         sources=ModelSource(hf="Qdrant/Unicom-ViT-B-32"),
         model_file="model.onnx",
-        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="jinaai/jina-clip-v1",

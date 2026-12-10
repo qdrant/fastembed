@@ -266,6 +266,19 @@ class OnnxModel(Generic[T]):
         else:
             onnx_providers = ["CPUExecutionProvider"]
 
+        first = onnx_providers[0] if onnx_providers else ""
+        first_name = first if isinstance(first, str) else first[0]
+        if first_name == "CoreMLExecutionProvider" and first_name in available_providers:
+            # fixed-shape CoreML (`CoreMLMixin`) never gets here; onnxruntime's own CoreML runs
+            # slower than the CPU, or fails
+            warnings.warn(
+                f"{getattr(self, 'model_name', model_file)} has no CoreML support, so it runs on "
+                "the CPU",
+                category=UserWarning,
+                stacklevel=6,
+            )
+            onnx_providers = onnx_providers[1:] or ["CPUExecutionProvider"]
+
         requested_provider_names: list[str] = []
         for provider in onnx_providers:
             # check providers available
