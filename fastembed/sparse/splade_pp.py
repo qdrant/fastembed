@@ -28,6 +28,9 @@ supported_splade_models: list[SparseModelDescription] = [
 
 
 class SpladePP(SparseTextEmbeddingBase, OnnxTextModel[SparseEmbedding]):
+    # a logit per vocabulary entry for every token: even a few short texts grow the arenas
+    _kept_arena_tokens = 0
+
     def _post_process_onnx_output(
         self, output: OnnxOutputContext, **kwargs: Any
     ) -> Iterable[SparseEmbedding]:

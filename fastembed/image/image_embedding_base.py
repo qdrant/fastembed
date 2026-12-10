@@ -53,3 +53,6 @@ class ImageEmbeddingBase(ModelManagement[DenseModelDescription]):
     def embedding_size(self) -> int:
         """Returns embedding size for the current model"""
         raise NotImplementedError("Subclasses must implement this method")
+
+    def warmup(self) -> None:
+        """Prepares the model for its first batch, nothing to do by default."""
