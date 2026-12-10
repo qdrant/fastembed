@@ -5,9 +5,10 @@ import platform
 import sys
 import threading
 import warnings
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
-from functools import cache, cached_property
+from functools import cache, cached_property, partial
+from itertools import chain
 from pathlib import Path
 from typing import Any, Generic, TypeVar
 
@@ -21,10 +22,16 @@ from tokenizers import Tokenizer
 from fastembed.common.onnx_external_data import ONNX_SNAPSHOTS_DIR, link_external_data
 from fastembed.common.types import Device, NumpyArray, OnnxProvider
 from fastembed.common.utils import (
+    ATTENTION_LENGTH,
     MAX_BATCH_TOKENS,
+    TokenBatch,
     allowed_core_count,
     available_core_count,
     available_cpu_count,
+    iter_batch,
+    iter_encoded_windows,
+    iter_length_sorted_windows,
+    padded_length,
 )
 from fastembed.parallel_processor import Worker
 
@@ -162,6 +169,12 @@ class OnnxModel(Generic[T]):
     run_options: ort.RunOptions | None = None
     # False in parallel workers: a worker stops at the end of its call, which frees all its memory
     _shrink_arenas: bool = True
+    # text runs up to this many padded tokens and ATTENTION_LENGTH tokens per text keep the arenas
+    _kept_arena_tokens: int = MAX_BATCH_TOKENS
+    # whether a run since the last shrink grew the arenas past what `_kept_arena_tokens` needs
+    _arenas_grown: bool = False
+    # guards `_arenas_grown`; one for all models, as it's held only while the flag changes
+    _arena_lock = threading.Lock()
 
     @classmethod
     def _get_worker_class(cls) -> type["EmbeddingWorker[T]"]:
@@ -332,6 +345,8 @@ class OnnxModel(Generic[T]):
                 )
             raise
         self.run_options = self._shrink_run_options(self._arenas_to_shrink(so))
+        # loading doubled the size of onnxruntime's next arena region; only a shrink resets it
+        self._arenas_grown = True
         if "CUDAExecutionProvider" in requested_provider_names:
             assert self.model is not None
             current_providers = self.model.get_providers()
@@ -367,12 +382,29 @@ class OnnxModel(Generic[T]):
         # per thread, so that concurrent calls on one model don't defer each other's shrinkage
         return self.__dict__.setdefault("_thread_run_state", threading.local())
 
-    def _shrink_at_window_ends(self, windows: Iterable[list[B]]) -> Iterable[B]:
-        """Yield the batches of each window so that only a window's last batch shrinks the arenas.
+    def _grows_arenas(self, onnx_input: dict[str, Any]) -> bool:
+        """Whether a run on these inputs can grow the arenas past what small text runs need.
 
-        Without this, every run shrinks the arenas, which frees memory that the next batch
-        allocates again and costs time. A window's input is read before its first batch runs, so
-        its last batch is the last run before fastembed reads more input or the call ends:
+        A batch within the default token budget of texts up to `ATTENTION_LENGTH` tokens leaves
+        little memory in the arenas, and freeing it would only make the next call allocate it
+        again. Longer texts need attention memory that grows with the square of their length.
+        Image inputs always count as large.
+        """
+        input_ids = onnx_input.get("input_ids")
+        if input_ids is None or np.ndim(input_ids) != 2:
+            return True
+        if any(np.ndim(value) > 2 for value in onnx_input.values()):
+            return True
+        rows, length = np.shape(input_ids)
+        return length > ATTENTION_LENGTH or rows * length > self._kept_arena_tokens
+
+    def _shrink_at_window_ends(self, windows: Iterable[list[B]]) -> Iterable[B]:
+        """Yield the batches of each window so that only a window's last batch shrinks the arenas,
+        if a batch since the last shrink grew them (see `_grows_arenas`).
+
+        Without this, every run with large inputs shrinks the arenas, which frees memory that the
+        next batch allocates again and costs time. A window's input is read before its first batch
+        runs, so its last batch is the last run before fastembed reads more input or the call ends:
         shrinking there still releases the memory whenever a call ends or waits for input, and
         needs no reading ahead.
         """
@@ -386,6 +418,62 @@ class OnnxModel(Generic[T]):
             # a batch that was yielded but never ran must not defer another call's shrinkage
             self._run_state().defer_shrinkage = False
 
+    def _length_sorted_batches(
+        self,
+        items: Iterable[Any],
+        batch_size: int,
+        token_counts: Callable[[list[Any]], list[int]],
+        tokenizer: Tokenizer | None = None,
+        type_ids: bool = False,
+        parallel: bool = False,
+    ) -> Iterable[tuple[list[int], Any]]:
+        """With the tokenizer embedding uses, batches are the encodings that counted their tokens."""
+        budget: dict[str, Any] = {
+            "max_batch_tokens": self._batch_token_budget(),
+            "attention_heads": self._attention_heads,
+            "chunks": (1, 0) if parallel else self._batch_chunks(),
+        }
+        windows: Iterable[list[tuple[list[int], Any]]]
+        if tokenizer is None:
+
+            def padded_counts(chunk: list[Any]) -> list[int]:
+                counts = token_counts(chunk)  # loads the tokenizer with lazy_load
+                padding = self.tokenizer.padding if self.tokenizer is not None else None
+                return [padded_length(count, padding) for count in counts]
+
+            windows = iter_length_sorted_windows(items, batch_size, padded_counts, **budget)
+        else:
+            padding = tokenizer.padding
+            assert padding is not None
+            encode = partial(self._encode_window, tokenizer, type_ids=type_ids)
+            windows = (
+                [
+                    (indices, TokenBatch.from_encoded(encoded, padding))
+                    for indices, encoded in window
+                ]
+                for window in iter_encoded_windows(
+                    items, batch_size, encode, padding=padding, **budget
+                )
+            )
+        return chain.from_iterable(windows) if parallel else self._shrink_at_window_ends(windows)
+
+    @staticmethod
+    def _encode_window(
+        tokenizer: Tokenizer, items: list[Any], type_ids: bool = False, batch_size: int = 256
+    ) -> list[NDArray[np.int32]]:
+        left = tokenizer.padding is not None and tokenizer.padding["direction"] == "left"
+        encoded: list[NDArray[np.int32]] = []
+        for batch in iter_batch(items, batch_size):
+            for encoding in tokenizer.encode_batch_fast(batch):
+                length = sum(encoding.attention_mask)
+                tokens = slice(len(encoding) - length, None) if left else slice(length)
+                ids = encoding.ids[tokens]
+                if type_ids:
+                    encoded.append(np.array((ids, encoding.type_ids[tokens]), dtype=np.int32).T)
+                else:
+                    encoded.append(np.array(ids, dtype=np.int32))
+        return encoded
+
     def _run_model_with_shrinkage(
         self, output_names: list[str] | None, onnx_input: dict[str, Any]
     ) -> list[Any]:
@@ -394,7 +482,14 @@ class OnnxModel(Generic[T]):
         state = self._run_state()
         defer = getattr(state, "defer_shrinkage", False)
         state.defer_shrinkage = False
-        run_options = None if defer or not self._shrink_arenas else self.run_options
+        # the arenas keep what the largest run since the last shrink needed, so a small run after a
+        # large one shrinks them too; per model, not per thread, as threads share the arenas
+        grows = self._grows_arenas(onnx_input)
+        with self._arena_lock:
+            shrink = (self._arenas_grown or grows) and not defer and self._shrink_arenas
+            if shrink:
+                self._arenas_grown = False
+        run_options = self.run_options if shrink else None
         try:
             return self.model.run(output_names, onnx_input, run_options)  # type: ignore[union-attr]
         except InvalidArgument:
@@ -427,6 +522,11 @@ class OnnxModel(Generic[T]):
             )
             self.run_options = fallback
             return outputs
+        finally:
+            # marked after the run: a shrink during it can't free the memory it uses
+            if grows and not shrink:
+                with self._arena_lock:
+                    self._arenas_grown = True
 
     @classmethod
     def _select_exposed_session_options(cls, model_kwargs: dict[str, Any]) -> dict[str, Any]:
