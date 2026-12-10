@@ -14,7 +14,13 @@ from fastembed import (
     list_supported_models,
 )
 from fastembed.common.model_management import ModelManagement
-from fastembed.common.utils import iter_batch, last_token_pooling, mean_pooling, normalize
+from fastembed.common.utils import (
+    iter_batch,
+    iter_length_sorted_windows,
+    last_token_pooling,
+    mean_pooling,
+    normalize,
+)
 
 
 def test_text_list_supported_models():
@@ -122,3 +128,11 @@ def test_iter_batch_rejects_non_positive_size():
 
     with pytest.raises(ValueError, match="batch_size must be >= 1, got -1"):
         iter_batch([1, 2, 3], -1)
+
+
+def test_length_sorted_windows_keep_chunks_whole():
+    lengths = [600] * 3 + [512] * 5 + [100] * 40 + [20] * 70
+    windows = iter_length_sorted_windows(
+        lengths, 64, lambda length: length, max_batch_tokens=2048, chunks=(16, 512)
+    )
+    assert [len(indices) for window in windows for indices, _ in window] == [3, 16, 16, 16, 64, 3]
