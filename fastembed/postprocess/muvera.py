@@ -156,7 +156,8 @@ class Muvera:
                                          reproducible results. Defaults to 42.
             center (NumpyArray | None, optional): Vector of shape (dim,) subtracted from every
                 query and document token vector, usually the mean document token vector from
-                `compute_center`. Queries and documents must use the same center.
+                `compute_center`. Queries and documents must use the same center. All-zero
+                token vectors, such as padding, are skipped when it is set.
                 Defaults to None (no centering).
 
         Raises:
@@ -409,12 +410,16 @@ class Muvera:
 
         Raises:
             AssertionError: If input vectors don't have expected dimensionality
-            ValueError: If the input multivector is empty
+            ValueError: If the input multivector is empty, or has only zero vectors while a
+                        center is set
         """
         assert vectors.shape[1] == self.dim, (
             f"Expected vectors of shape (n, {self.dim}), got {vectors.shape}"
         )
 
+        if self.center is not None:
+            # skip zero token vectors (such as padding): centered, they would count as -center
+            vectors = vectors[vectors.any(axis=1)]
         if len(vectors) == 0:
             raise ValueError("Cannot encode an empty multivector")
         if self.center is not None:
