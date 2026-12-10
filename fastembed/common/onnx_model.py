@@ -173,6 +173,8 @@ class OnnxModel(Generic[T]):
     _kept_arena_tokens: int = MAX_BATCH_TOKENS
     # whether a run since the last shrink grew the arenas past what `_kept_arena_tokens` needs
     _arenas_grown: bool = False
+    # guards `_arenas_grown`; one for all models, as it's held only while the flag changes
+    _arena_lock = threading.Lock()
 
     @classmethod
     def _get_worker_class(cls) -> type["EmbeddingWorker[T]"]:
@@ -469,9 +471,11 @@ class OnnxModel(Generic[T]):
         state.defer_shrinkage = False
         # the arenas keep what the largest run since the last shrink needed, so a small run after a
         # large one shrinks them too; per model, not per thread, as threads share the arenas
-        grown = self._arenas_grown or self._grows_arenas(onnx_input)
-        shrink = grown and not defer and self._shrink_arenas
-        self._arenas_grown = grown and not shrink
+        grows = self._grows_arenas(onnx_input)
+        with self._arena_lock:
+            shrink = (self._arenas_grown or grows) and not defer and self._shrink_arenas
+            if shrink:
+                self._arenas_grown = False
         run_options = self.run_options if shrink else None
         try:
             return self.model.run(output_names, onnx_input, run_options)  # type: ignore[union-attr]
@@ -505,6 +509,11 @@ class OnnxModel(Generic[T]):
             )
             self.run_options = fallback
             return outputs
+        finally:
+            # marked after the run: a shrink during it can't free the memory it uses
+            if grows and not shrink:
+                with self._arena_lock:
+                    self._arenas_grown = True
 
     @classmethod
     def _select_exposed_session_options(cls, model_kwargs: dict[str, Any]) -> dict[str, Any]:
