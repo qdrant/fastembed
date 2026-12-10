@@ -35,13 +35,13 @@ class BaseModelDescription:
     license: str
     size_in_GB: float
     additional_files: list[str] = field(default_factory=list)
+    coreml: CoreMLModel | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
 class DenseModelDescription(BaseModelDescription):
     dim: int | None = None
     tasks: dict[str, Any] | None = field(default_factory=dict)
-    coreml: CoreMLModel | None = None
 
     def __post_init__(self) -> None:
         assert self.dim is not None, "dim is required for dense model description"

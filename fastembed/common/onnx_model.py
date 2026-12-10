@@ -225,9 +225,9 @@ class OnnxModel(Generic[T]):
             return self._max_batch_tokens or None
         return MAX_BATCH_TOKENS
 
-    def _unbudgeted_length(self) -> int:
-        """Batches of texts up to this many tokens hold `batch_size` texts despite the budget."""
-        return 0
+    def _batch_chunks(self) -> tuple[int, int]:
+        """(rows, length): batches of texts up to `length` tokens hold whole chunks of `rows`."""
+        return 1, 0
 
     def _resolve_parallel(self, parallel: int | None) -> int | None:
         """The `parallel` to embed with: as requested, or None where worker processes can't help."""
@@ -278,6 +278,19 @@ class OnnxModel(Generic[T]):
                 onnx_providers = [("CUDAExecutionProvider", {"device_id": device_id})]
         else:
             onnx_providers = ["CPUExecutionProvider"]
+
+        first = onnx_providers[0] if onnx_providers else ""
+        first_name = first if isinstance(first, str) else first[0]
+        if first_name == "CoreMLExecutionProvider" and first_name in available_providers:
+            # fixed-shape CoreML (`CoreMLMixin`) never gets here; onnxruntime's own CoreML runs
+            # slower than the CPU, or fails
+            warnings.warn(
+                f"{getattr(self, 'model_name', model_file)} has no CoreML support, so it runs on "
+                "the CPU",
+                category=UserWarning,
+                stacklevel=6,
+            )
+            onnx_providers = onnx_providers[1:] or ["CPUExecutionProvider"]
 
         requested_provider_names: list[str] = []
         for provider in onnx_providers:
@@ -418,7 +431,7 @@ class OnnxModel(Generic[T]):
         budget: dict[str, Any] = {
             "max_batch_tokens": self._batch_token_budget(),
             "attention_heads": self._attention_heads,
-            "unbudgeted_length": 0 if parallel else self._unbudgeted_length(),
+            "chunks": (1, 0) if parallel else self._batch_chunks(),
         }
         windows: Iterable[list[tuple[list[int], Any]]]
         if tokenizer is None:

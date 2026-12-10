@@ -147,6 +147,7 @@ class OnnxCrossEncoderModel(OnnxModel[float]):
         extra_session_options: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> Iterable[float]:
+        parallel = self._resolve_parallel(parallel)
         is_small = False
 
         if isinstance(pairs, tuple):
