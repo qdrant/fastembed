@@ -331,7 +331,11 @@ class CoreMLMixin(OnnxModel[T], ModelManagement[D]):
             model_path = self._coreml_dir / model_file
         assert self.model is not None and self.cache_dir
         files = [self._coreml_dir / name for name in (model_file, *additional_files)]
-        stats = [(stat.st_size, stat.st_mtime_ns, stat.st_ino) for stat in map(os.stat, files)]
+        # optional files, e.g. miniCOIL's stopwords.txt, can be missing from a local folder
+        stats = [
+            (stat.st_size, stat.st_mtime_ns, stat.st_ino)
+            for stat in map(os.stat, filter(Path.is_file, files))
+        ]
         # onnxruntime reuses a compiled model by its path alone, so the folder changes with the files
         key = hashlib.sha256(repr((str(model_path), stats)).encode()).hexdigest()[:16]
         tokenizer = getattr(self, "tokenizer", None)
