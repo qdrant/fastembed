@@ -1,5 +1,3 @@
-import hashlib
-from collections.abc import Iterable
 from typing import Any
 
 import numpy as np
@@ -11,22 +9,11 @@ from fastembed.late_interaction.late_interaction_embedding_base import (
 from fastembed.late_interaction_multimodal.late_interaction_multimodal_embedding_base import (
     LateInteractionMultimodalEmbeddingBase,
 )
+from fastembed.postprocess.utils import compute_center, fingerprint, validate_center
 
 MultiVectorModel = LateInteractionTextEmbeddingBase | LateInteractionMultimodalEmbeddingBase
 MAX_HAMMING_DISTANCE = 65  # 64 bits + 1
 POPCOUNT_LUT = np.array([x.bit_count() for x in range(256)], dtype=np.uint8)
-
-
-def _fingerprint(*arrays: np.ndarray) -> str:
-    """Short hash of random matrices, to tell whether a seed still generates the same numbers.
-
-    numpy does not promise the same random numbers for a seed across its versions. The values are
-    hashed as float32, so that last-bit differences between platforms don't count.
-    """
-    digest = hashlib.sha256()
-    for array in arrays:
-        digest.update(np.ascontiguousarray(array, dtype="<f4").tobytes())
-    return digest.hexdigest()[:16]
 
 
 def hamming_distance_matrix(ids: np.ndarray) -> np.ndarray:
@@ -180,14 +167,12 @@ class Muvera:
             raise ValueError(
                 f"Cannot project to a higher dimensionality (dim_proj={dim_proj} > dim={dim})"
             )
-        if center is not None and np.shape(center) != (dim,):
-            raise ValueError(f"Expected center of shape ({dim},), got {np.shape(center)}")
 
         self.k_sim = k_sim
         self.dim = dim
         self.dim_proj = dim_proj
         self.r_reps = r_reps
-        self.center = None if center is None else np.asarray(center, dtype=np.float32)
+        self.center = validate_center(center, dim)
         self.random_seed = random_seed
         # Create r_reps independent SimHash projections for robustness. The bit generator is
         # explicit, since default_rng may switch to another one in a future numpy
@@ -206,7 +191,7 @@ class Muvera:
         )
 
     def _random_matrices_fingerprint(self) -> str:
-        return _fingerprint(
+        return fingerprint(
             *(simhash.simhash_vectors for simhash in self.simhash_projections),
             self.dim_reduction_projections,
         )
@@ -340,32 +325,7 @@ class Muvera:
             center=center,
         )
 
-    @staticmethod
-    def compute_center(multivectors: Iterable[NumpyArray]) -> NumpyArray:
-        """
-        Compute the mean token vector over document multi-vectors.
-
-        Use documents of the corpus being searched; a few hundred of them are enough. The mean is
-        taken over all tokens, so longer documents weigh more.
-
-        Args:
-            multivectors (Iterable[NumpyArray]): Document multi-vectors of shape (n_tokens, dim)
-
-        Returns:
-            NumpyArray: Mean token vector of shape (dim,)
-
-        Raises:
-            ValueError: If there are no token vectors
-        """
-        total: np.ndarray | None = None
-        count = 0
-        for vectors in multivectors:
-            token_sum = np.asarray(vectors, dtype=np.float64).sum(axis=0)
-            total = token_sum if total is None else total + token_sum
-            count += len(vectors)
-        if total is None or count == 0:
-            raise ValueError("Cannot compute a center without token vectors")
-        return (total / count).astype(np.float32)
+    compute_center = staticmethod(compute_center)
 
     def _get_output_dimension(self) -> int:
         """
