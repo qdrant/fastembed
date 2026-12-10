@@ -242,13 +242,13 @@ embedding_model = TextEmbedding(
     coreml_lengths=(64, 128, 256, 384, 512),  # defaults to (64, 256, 512)
 )
 
-# the models that support CoreML, the same for the other model types
+# models that support CoreML, the same for the other classes
 print([model["model"] for model in TextEmbedding.list_supported_models() if model["coreml"]])
 ```
 
-Creating the model compiles it for each token length in `coreml_lengths` and caches it in `cache_dir`, which can take a few minutes for larger models. Later loads read the cache, which takes from seconds for small models to a few minutes for bge-reranker-base. The default `cache_dir` is in the temporary directory, which macOS cleans after a few days without use; pass your own to keep the compiled models. With `lazy_load=True`, each length compiles on first use or with `warmup()`.
+The first load compiles the model for each length in `coreml_lengths` and caches it in `cache_dir`. This can take a few minutes for larger models. The default `cache_dir` is in the temporary directory, which macOS clears after a few days without use, so pass your own to keep the compiled models. With `lazy_load=True`, each length compiles on first use or on `warmup()`. Image models compile once, without lengths.
 
-Models without CoreML support run on the CPU, with a warning. Image models compile once, without lengths. Fewer than 4 texts or images at a time, such as single queries, run on the CPU, and so do texts longer than the largest length. Each length takes its own memory and disk space. Pick lengths that fit your dataset.
+Models without CoreML support run on the CPU, with a warning. So do batches of fewer than 4 texts or images, such as single queries, and texts longer than the largest length. Each length takes memory and disk space, so pick lengths that fit your data.
 
 ## Usage with Qdrant
 
