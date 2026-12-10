@@ -4,7 +4,8 @@ from typing import Any
 from loguru import logger
 
 from fastembed.common import OnnxProvider
-from fastembed.common.model_description import BaseModelDescription, ModelSource
+from fastembed.common.coreml import CoreMLMixin
+from fastembed.common.model_description import BaseModelDescription, CoreMLModel, ModelSource
 from fastembed.common.onnx_model import OnnxOutputContext
 from fastembed.common.types import Device
 from fastembed.common.utils import define_cache_dir
@@ -22,6 +23,7 @@ supported_onnx_models: list[BaseModelDescription] = [
         size_in_GB=0.08,
         sources=ModelSource(hf="Xenova/ms-marco-MiniLM-L-6-v2"),
         model_file="onnx/model.onnx",
+        coreml=CoreMLModel(),
     ),
     BaseModelDescription(
         model="Xenova/ms-marco-MiniLM-L-12-v2",
@@ -30,6 +32,7 @@ supported_onnx_models: list[BaseModelDescription] = [
         size_in_GB=0.12,
         sources=ModelSource(hf="Xenova/ms-marco-MiniLM-L-12-v2"),
         model_file="onnx/model.onnx",
+        coreml=CoreMLModel(),
     ),
     BaseModelDescription(
         model="BAAI/bge-reranker-base",
@@ -38,6 +41,7 @@ supported_onnx_models: list[BaseModelDescription] = [
         size_in_GB=1.04,
         sources=ModelSource(hf="BAAI/bge-reranker-base"),
         model_file="onnx/model.onnx",
+        coreml=CoreMLModel(),
     ),
     BaseModelDescription(
         model="BAAI/bge-reranker-v2-m3",
@@ -63,6 +67,7 @@ supported_onnx_models: list[BaseModelDescription] = [
         size_in_GB=0.13,
         sources=ModelSource(hf="jinaai/jina-reranker-v1-tiny-en"),
         model_file="onnx/model.onnx",
+        coreml=CoreMLModel(),
     ),
     BaseModelDescription(
         model="jinaai/jina-reranker-v1-turbo-en",
@@ -71,6 +76,7 @@ supported_onnx_models: list[BaseModelDescription] = [
         size_in_GB=0.15,
         sources=ModelSource(hf="jinaai/jina-reranker-v1-turbo-en"),
         model_file="onnx/model.onnx",
+        coreml=CoreMLModel(),
     ),
     BaseModelDescription(
         model="jinaai/jina-reranker-v2-base-multilingual",
@@ -83,7 +89,9 @@ supported_onnx_models: list[BaseModelDescription] = [
 ]
 
 
-class OnnxTextCrossEncoder(TextCrossEncoderBase, OnnxCrossEncoderModel):
+class OnnxTextCrossEncoder(
+    CoreMLMixin[float, BaseModelDescription], TextCrossEncoderBase, OnnxCrossEncoderModel
+):
     @classmethod
     def _list_supported_models(cls) -> list[BaseModelDescription]:
         """Lists the supported models.
@@ -160,11 +168,15 @@ class OnnxTextCrossEncoder(TextCrossEncoderBase, OnnxCrossEncoderModel):
             local_files_only=self._local_files_only,
             specific_model_path=self._specific_model_path,
         )
+        self._init_coreml(kwargs.get("coreml_lengths"))
 
         if not self.lazy_load:
             self.load_onnx_model()
 
     def load_onnx_model(self) -> None:
+        if self._coreml_dir is not None:
+            self._load_coreml_model()
+            return
         self._load_onnx_model(
             model_dir=self._model_dir,
             model_file=self.model_description.model_file,
