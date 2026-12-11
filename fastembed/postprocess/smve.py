@@ -225,11 +225,6 @@ class SMVE:
         self.anchors = anchors / np.linalg.norm(anchors, axis=0, keepdims=True)
         self.threads = threads
 
-    def __reduce__(self) -> tuple[Any, ...]:
-        # pickle the settings, not the anchors: they take 4 * dim * width bytes (32 MiB for
-        # dim 128) and are rebuilt from the seed
-        return type(self).from_dict, (self.to_dict(), self.threads)
-
     def to_dict(self) -> dict[str, Any]:
         """
         Export the settings that queries and documents must share as a JSON-compatible dict.
