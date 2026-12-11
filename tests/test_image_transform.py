@@ -1,9 +1,11 @@
+import json
 from pathlib import Path
 
 import numpy as np
 import pytest
-from PIL import Image
+from PIL import Image, ImageOps
 
+from fastembed.common.preprocessor_utils import load_preprocessor
 from fastembed.image.transform.functional import normalize, resize
 from fastembed.image.transform.operators import (
     CenterCrop,
@@ -137,3 +139,218 @@ def test_open_image_decodes_large_jpegs_at_a_reduced_scale(
     Image.new("RGB", (1600, 1200)).save(path)
     with Compose([ConvertToRGB(), first]).open_image(path) as image:
         assert image.size == expected
+
+
+@pytest.mark.parametrize("portrait", [False, True])
+def test_jina_squash_resizes_both_axes(portrait: bool) -> None:
+    pixels = np.zeros((2, 4, 3), dtype=np.uint8)
+    pixels[:, :, 0] = [0, 40, 80, 120]
+    pixels[:, :, 1] = [[20], [220]]
+    pixels[:, :, 2] = 11
+    processor = Compose.from_config(
+        {
+            "image_processor_type": "JinaCLIPImageProcessor",
+            "resize_mode": "squash",
+            "size": 4,
+            "interpolation": "bilinear",
+            "do_rescale": False,
+        }
+    )
+
+    result = processor([Image.fromarray(pixels.transpose(1, 0, 2) if portrait else pixels)])[0]
+
+    expected = np.empty((3, 4, 4), dtype=np.uint8)
+    expected[0] = [0, 40, 80, 120]
+    expected[1] = [[20], [70], [170], [220]]
+    expected[2] = 11
+    np.testing.assert_array_equal(result, expected.transpose(0, 2, 1) if portrait else expected)
+
+
+@pytest.mark.parametrize(
+    ("image_size", "content_box"),
+    [
+        ((8, 2), (0, 1, 4, 2)),  # odd padding puts the extra pixel on the trailing side
+        ((2, 8), (1, 0, 2, 4)),
+        ((2, 1), (0, 1, 4, 3)),  # small images must also be resized
+        ((1, 2), (1, 0, 3, 4)),
+        ((8, 3), (0, 1, 4, 3)),  # 1.5 rounds up to two
+        ((8, 5), (0, 1, 4, 3)),  # 2.5 rounds down to two
+        ((4, 4), (0, 0, 4, 4)),
+        ((8, 8), (0, 0, 4, 4)),
+    ],
+)
+def test_jina_longest_resizes_and_centers_with_fill(
+    tmp_path: Path, image_size: tuple[int, int], content_box: tuple[int, int, int, int]
+) -> None:
+    (tmp_path / "preprocessor_config.json").write_text(
+        json.dumps(
+            {
+                "image_processor_type": "JinaCLIPImageProcessor",
+                "resize_mode": "longest",
+                "size": 4,
+                "fill_color": 17,
+                "interpolation": "bilinear",
+                "do_rescale": False,
+            }
+        )
+    )
+    processor = load_preprocessor(tmp_path)
+
+    result = processor([Image.new("RGB", image_size, (80, 130, 190))])[0]
+
+    expected = np.full((3, 4, 4), 17, dtype=np.uint8)
+    left, top, right, bottom = content_box
+    expected[:, top:bottom, left:right] = np.array([80, 130, 190])[:, None, None]
+    np.testing.assert_array_equal(result, expected)
+
+
+@pytest.mark.parametrize("interpolation", ["bilinear", "bicubic", "nearest"])
+def test_jina_longest_keeps_interpolation_and_batch_normalization(interpolation: str) -> None:
+    pixels = np.arange(96, dtype=np.uint8).reshape(4, 8, 3)
+    image = Image.fromarray(pixels)
+    processor = Compose.from_config(
+        {
+            "image_processor_type": "JinaCLIPImageProcessor",
+            "resize_mode": "longest",
+            "size": 4,
+            "fill_color": [12, 24, 36],
+            "interpolation": interpolation,
+            "mean": [0.5, 0.25, 0.0],
+            "std": [0.5, 0.25, 1.0],
+        }
+    )
+
+    result = np.stack(processor([image, image.copy()]))
+
+    # The reference fits 8x4 into 4x2, then pads one row above and below.
+    method = Image.Resampling[interpolation.upper()]
+    expected = np.empty((4, 4, 3), dtype=np.uint8)
+    expected[:] = [12, 24, 36]
+    expected[1:3] = np.asarray(image.resize((4, 2), method))
+    expected = expected.transpose(2, 0, 1).astype(np.float32) / 255
+    expected = (expected - np.array([0.5, 0.25, 0])[:, None, None]) / np.array([0.5, 0.25, 1])[
+        :, None, None
+    ]
+    assert result.shape == (2, 3, 4, 4)
+    assert result.dtype == np.float32
+    np.testing.assert_allclose(result, np.stack([expected, expected]), atol=1e-6)
+
+
+@pytest.mark.parametrize("explicit_mode", [False, True])
+def test_jina_shortest_keeps_center_crop(explicit_mode: bool) -> None:
+    pixels = np.arange(96, dtype=np.uint8).reshape(4, 8, 3)
+    config = {
+        "image_processor_type": "JinaCLIPImageProcessor",
+        "size": 4,
+        "do_rescale": False,
+    }
+    if explicit_mode:
+        config["resize_mode"] = "shortest"
+    processor = Compose.from_config(config)
+
+    result = processor([Image.fromarray(pixels)])[0]
+
+    np.testing.assert_array_equal(result, pixels[:, 2:6].transpose(2, 0, 1))
+
+
+@pytest.mark.parametrize("resize_mode", ["squash", "longest"])
+def test_jina_resizes_rgba_before_converting_to_rgb(resize_mode: str) -> None:
+    image = Image.new("RGBA", (2, 1))
+    image.putdata([(255, 0, 0, 0), (0, 0, 255, 255)])
+    processor = Compose.from_config(
+        {
+            "image_processor_type": "JinaCLIPImageProcessor",
+            "resize_mode": resize_mode,
+            "size": 4,
+            "interpolation": "bilinear",
+            "do_rescale": False,
+        }
+    )
+
+    result = processor([image])[0]
+
+    # Pillow resizes RGBA using premultiplied alpha: the transparent red cannot bleed.
+    expected = np.zeros((3, 4, 4), dtype=np.uint8)
+    if resize_mode == "squash":
+        expected[2] = [0, 255, 255, 255]
+    else:
+        expected[2, 1:3] = [0, 255, 255, 255]
+    np.testing.assert_array_equal(result, expected)
+
+
+@pytest.mark.parametrize("mode", ["RGB", "RGBA", "L", "LA", "CMYK", "P", "1", "F"])
+@pytest.mark.parametrize("resize_mode", ["squash", "longest"])
+def test_jina_resize_converts_other_image_modes_after_resizing(
+    mode: str, resize_mode: str
+) -> None:
+    pixels = np.arange(48, dtype=np.uint8).reshape(2, 8, 3)
+    image = Image.fromarray(pixels).convert(mode)
+    processor = Compose.from_config(
+        {
+            "image_processor_type": "JinaCLIPImageProcessor",
+            "resize_mode": resize_mode,
+            "size": 4,
+            "fill_color": 17,
+            "interpolation": "bilinear",
+            "do_rescale": False,
+        }
+    )
+
+    result = processor([image])[0]
+
+    if resize_mode == "squash":
+        expected = image.resize((4, 4), Image.Resampling.BILINEAR)
+    else:
+        expected = image.resize((4, 1), Image.Resampling.BILINEAR)
+        channels = len(image.getbands())
+        fill = (17,) * channels if channels > 1 else 17
+        expected = ImageOps.expand(expected, (0, 1, 0, 2), fill=fill)
+    np.testing.assert_array_equal(result, np.asarray(expected.convert("RGB")).transpose(2, 0, 1))
+
+
+@pytest.mark.parametrize("explicit_mode", [False, True])
+def test_jina_shortest_keeps_existing_rgba_conversion_order(explicit_mode: bool) -> None:
+    image = Image.new("RGBA", (2, 1))
+    image.putdata([(255, 0, 0, 0), (0, 0, 255, 255)])
+    config = {
+        "image_processor_type": "JinaCLIPImageProcessor",
+        "size": 4,
+        "interpolation": "bilinear",
+        "do_rescale": False,
+    }
+    if explicit_mode:
+        config["resize_mode"] = "shortest"
+
+    result = Compose.from_config(config)([image])[0]
+
+    expected = image.convert("RGB").resize((8, 4), Image.Resampling.BILINEAR).crop((2, 0, 6, 4))
+    np.testing.assert_array_equal(result, np.asarray(expected).transpose(2, 0, 1))
+
+
+@pytest.mark.parametrize("edge", [2, 4, 8])
+def test_jina_longest_does_not_read_unused_fill_color(edge: int) -> None:
+    processor = Compose.from_config(
+        {
+            "image_processor_type": "JinaCLIPImageProcessor",
+            "resize_mode": "longest",
+            "size": 4,
+            "fill_color": [12, 24, 36],
+            "interpolation": "bilinear",
+            "do_rescale": False,
+        }
+    )
+
+    result = np.stack(
+        processor(
+            [
+                Image.new("RGBA", (edge, edge), (50, 100, 150, 255)),
+                Image.new("RGB", (8, 2), (80, 130, 190)),
+            ]
+        )
+    )
+
+    expected = np.empty((2, 3, 4, 4), dtype=np.uint8)
+    expected[0] = np.array([50, 100, 150])[:, None, None]
+    expected[1] = np.array([12, 24, 36])[:, None, None]
+    expected[1, :, 1] = np.array([80, 130, 190])[:, None]
+    np.testing.assert_array_equal(result, expected)

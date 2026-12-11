@@ -106,6 +106,52 @@ class PadtoSquare(Transform):
         ]
 
 
+class ResizeAndPad(Transform):
+    """Resize the longest edge to size and center the image on a square canvas."""
+
+    def __init__(
+        self,
+        size: int,
+        fill_color: str | int | list[int] | tuple[int, ...] = 0,
+        resample: Image.Resampling = Image.Resampling.BICUBIC,
+    ):
+        self.size = size
+        self.fill_color = fill_color
+        self.resample = resample
+
+    def __call__(self, images: list[Image.Image]) -> list[Image.Image]:
+        result = []
+        for image in images:
+            width, height = image.size
+            ratio = max(width / self.size, height / self.size)
+            # Jina rounds to the nearest pixel, without Idefics3's even-size adjustment.
+            resized = image.resize(
+                (max(1, round(width / ratio)), max(1, round(height / ratio))), self.resample
+            )
+            if resized.size == (self.size, self.size):
+                result.append(resized)
+                continue
+            left = (self.size - resized.width) // 2
+            top = (self.size - resized.height) // 2
+            channels = len(resized.getbands())
+            fill_color = self.fill_color
+            if isinstance(fill_color, int) and channels > 1:
+                fill_color = (fill_color,) * channels
+            elif isinstance(fill_color, (list, tuple)):
+                fill_color = tuple(fill_color)
+                if len(fill_color) == 1:
+                    fill_color *= channels
+                elif len(fill_color) != channels:
+                    raise ValueError(f"fill_color must have 1 or {channels} values")
+            padded = ImageOps.expand(
+                resized,
+                (left, top, self.size - resized.width - left, self.size - resized.height - top),
+                fill=fill_color,
+            )
+            result.append(padded)
+        return result
+
+
 class ResizeLongestEdge(Transform):
     """Resize images so the longest edge equals target size, preserving aspect ratio."""
 
@@ -370,10 +416,17 @@ class Compose:
             Compose: Image processor.
         """
         transforms: list[Transform] = []
-        cls._get_convert_to_rgb(transforms, config)
+        resize_before_rgb = config.get(
+            "image_processor_type"
+        ) == "JinaCLIPImageProcessor" and config.get("resize_mode") in ("longest", "squash")
+        if not resize_before_rgb:
+            cls._get_convert_to_rgb(transforms, config)
         cls._get_resize(transforms, config)
         cls._get_pad2square(transforms, config)
         cls._get_center_crop(transforms, config)
+        if resize_before_rgb:
+            # Keep alpha through resampling, as in Jina's reference transform.
+            cls._get_convert_to_rgb(transforms, config)
         cls._get_pil2ndarray(transforms, config)
         cls._get_image_splitting(transforms, config)
         cls._get_rescale(transforms, config)
@@ -446,6 +499,18 @@ class Compose:
                     transforms.append(
                         Resize(
                             size=config["size"],
+                            resample=resample,
+                        )
+                    )
+                elif resize_mode == "squash":
+                    transforms.append(
+                        Resize(size=(config["size"], config["size"]), resample=resample)
+                    )
+                elif resize_mode == "longest":
+                    transforms.append(
+                        ResizeAndPad(
+                            size=config["size"],
+                            fill_color=config.get("fill_color", 0),
                             resample=resample,
                         )
                     )
@@ -538,7 +603,10 @@ class Compose:
         mode = config.get("image_processor_type", "CLIPImageProcessor")
         if mode == "CLIPImageProcessor" or mode == "ConvNextFeatureExtractor":
             pass
-        elif mode == "JinaCLIPImageProcessor":
+        elif mode == "JinaCLIPImageProcessor" and config.get("resize_mode") not in (
+            "longest",
+            "squash",
+        ):
             transforms.append(
                 PadtoSquare(
                     size=config["size"],
