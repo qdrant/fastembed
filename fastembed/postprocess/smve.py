@@ -11,9 +11,9 @@ from fastembed.postprocess.muvera import MultiVectorModel
 from fastembed.postprocess.utils import compute_center, fingerprint, validate_center
 from fastembed.sparse.sparse_embedding_base import SparseEmbedding
 
-# Bounds the (tokens, width) projection buffer, which onnxruntime keeps between calls:
-# 256 x 65536 float32 = 64 MiB
-TOKEN_CHUNK_SIZE = 256
+# Caps the (tokens, width) float32 projection buffer, which onnxruntime keeps for the life of the
+# process (allocating it anew every call is slower): 256 tokens at the default width
+PROJECTION_BUFFER_BYTES = 64 << 20
 
 
 class TopKProjection:
@@ -51,6 +51,7 @@ class TopKProjection:
     @functools.lru_cache
     def _session(threads: int | None, process_id: int) -> ort.InferenceSession:
         options = ort.SessionOptions()
+        threads = threads if threads is not None else default_intra_op_threads()
         if threads is not None:
             options.intra_op_num_threads = threads
         return ort.InferenceSession(
@@ -143,7 +144,8 @@ class SMVE:
     Late-interaction models whose token vectors all point in a similar direction (most models
     newer than colbertv2.0) need `center`: the mean token vector of the corpus, see
     `compute_center`. Without it, every token lands on the same anchors and candidates are
-    close to random. colbertv2.0 does slightly better without it.
+    close to random. colbertv2.0 and jina-colbert-v2, whose token vectors are more spread out, do
+    about as well without it.
 
     SMVE does not hold a model: embed with the model yourself and pass the multi-vectors to
     `process_document` and `process_query`. `from_multivector_model` only reads the model's
@@ -176,7 +178,7 @@ class SMVE:
         random_seed (int): Seed of the random anchors
         anchors (np.ndarray): Random unit anchor vectors of shape (dim, width)
         threads (int | None): Number of threads of the onnxruntime session that projects the
-            tokens and picks the top k
+            tokens and picks the top k, None for the same number as fastembed's models use
     """
 
     def __init__(
@@ -220,7 +222,7 @@ class SMVE:
         generator = np.random.Generator(np.random.PCG64(random_seed))
         anchors = generator.standard_normal((dim, width)).astype(np.float32)
         self.anchors = anchors / np.linalg.norm(anchors, axis=0, keepdims=True)
-        self.threads = threads if threads is not None else default_intra_op_threads()
+        self.threads = threads
 
     def __reduce__(self) -> tuple[Any, ...]:
         # pickle the settings, not the anchors: they take 4 * dim * width bytes (32 MiB for
@@ -345,7 +347,7 @@ class SMVE:
         """
         Encode a document's token vectors into a sparse vector.
 
-        Each dimension holds the average of the non-zero token values that landed on it.
+        Each dimension holds the average of the token values that landed on it.
 
         Args:
             vectors (NumpyArray): Document token vectors of shape (n_tokens, dim)
@@ -403,9 +405,10 @@ class SMVE:
 
         sums = np.zeros(self.width, dtype=np.float64)
         counts = np.zeros(self.width, dtype=np.int64)
-        for start in range(0, len(vectors), TOKEN_CHUNK_SIZE):
+        chunk = max(1, PROJECTION_BUFFER_BYTES // (4 * self.width))
+        for start in range(0, len(vectors), chunk):
             values, indices = TopKProjection.run(
-                vectors[start : start + TOKEN_CHUNK_SIZE], self.anchors, self.k, self.threads
+                vectors[start : start + chunk], self.anchors, self.k, self.threads
             )
             sums += np.bincount(indices.ravel(), weights=values.ravel(), minlength=self.width)
             counts += np.bincount(indices.ravel(), minlength=self.width)

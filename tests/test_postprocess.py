@@ -6,7 +6,6 @@ import pytest
 from fastembed import LateInteractionTextEmbedding
 from fastembed.postprocess import SMVE, Muvera
 from fastembed.postprocess.muvera import MAX_HAMMING_DISTANCE, hamming_distance_matrix
-from fastembed.postprocess.smve import TOKEN_CHUNK_SIZE
 
 CANONICAL_VALUES = [-2.61810007e-04, 1.89005750e00, -2.32070747e00]
 CANONICAL_QUERY_VALUES = [
@@ -152,12 +151,14 @@ def smve_reference(vectors: np.ndarray, anchors: np.ndarray, k: int, is_query: b
     return pooled / np.maximum((sparse != 0).sum(axis=0), 1)
 
 
-def test_smve_matches_dense_reference():
+def test_smve_matches_dense_reference(monkeypatch):
     assert SMVE(dim=DIM).to_dict()["fingerprint"] == SMVE_CANONICAL_FINGERPRINT
 
     width, k = 1000, 8
+    # 256 tokens per projection chunk, so that the 300 tokens take two
+    monkeypatch.setattr("fastembed.postprocess.smve.PROJECTION_BUFFER_BYTES", 4 * width * 256)
     rng = np.random.default_rng(0)
-    vectors = rng.standard_normal((TOKEN_CHUNK_SIZE + 44, 16)).astype(np.float32)
+    vectors = rng.standard_normal((300, 16)).astype(np.float32)
     center = rng.standard_normal(16).astype(np.float32)
 
     for smve_center in (None, center):
