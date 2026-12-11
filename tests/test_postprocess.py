@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from fastembed import LateInteractionTextEmbedding
-from fastembed.postprocess import Muvera
+from fastembed.postprocess import SMVE, Muvera
 from fastembed.postprocess.muvera import MAX_HAMMING_DISTANCE, hamming_distance_matrix
 
 CANONICAL_VALUES = [-2.61810007e-04, 1.89005750e00, -2.32070747e00]
@@ -132,3 +132,62 @@ def test_muvera_dict_round_trip():
 
         with pytest.raises(ValueError, match="fingerprint"):
             Muvera.from_dict({**config, "fingerprint": "0" * 16})
+
+
+# Pins the default anchors: stored document vectors only match new queries, and stored configs
+# only load, while they stay the same.
+SMVE_CANONICAL_FINGERPRINT = "8c48b8a857076e75"
+
+
+def smve_reference(vectors: np.ndarray, anchors: np.ndarray, k: int, is_query: bool) -> np.ndarray:
+    """Dense version of the SMVE transform from the TopK blog post."""
+    projections = vectors @ anchors
+    top = np.argsort(-projections, axis=1)[:, :k]
+    sparse = np.zeros_like(projections)
+    np.put_along_axis(sparse, top, np.take_along_axis(projections, top, axis=1), axis=1)
+    pooled = sparse.sum(axis=0)
+    if is_query:
+        return pooled
+    return pooled / np.maximum((sparse != 0).sum(axis=0), 1)
+
+
+def test_smve_matches_dense_reference(monkeypatch):
+    assert SMVE(dim=DIM).to_dict()["fingerprint"] == SMVE_CANONICAL_FINGERPRINT
+
+    width, k = 1000, 8
+    # 256 tokens per projection chunk, so that the 300 tokens take two
+    monkeypatch.setattr("fastembed.postprocess.smve.PROJECTION_BUFFER_BYTES", 4 * width * 256)
+    rng = np.random.default_rng(0)
+    vectors = rng.standard_normal((300, 16)).astype(np.float32)
+    center = rng.standard_normal(16).astype(np.float32)
+
+    for smve_center in (None, center):
+        smve = SMVE(dim=16, width=width, k=k, center=smve_center)
+        shifted = vectors if smve_center is None else vectors - smve_center
+        for is_query, encode in ((True, smve.process_query), (False, smve.process_document)):
+            result = encode(vectors)
+            assert np.all(np.diff(result.indices) > 0)
+            dense = np.zeros(width)
+            dense[result.indices] = result.values
+            np.testing.assert_allclose(
+                dense, smve_reference(shifted, smve.anchors, k, is_query), rtol=1e-5, atol=1e-6
+            )
+
+
+def test_smve_dict_round_trip():
+    rng = np.random.default_rng(0)
+    vectors = rng.standard_normal((20, 16)).astype(np.float32)
+
+    for center in (None, rng.standard_normal(16).astype(np.float32)):
+        smve = SMVE(dim=16, width=1024, k=8, center=center, random_seed=7)
+        config = json.loads(json.dumps(smve.to_dict()))
+        restored = SMVE.from_dict(config)
+        assert restored.to_dict() == config
+        for name in ("process_document", "process_query"):
+            expected = getattr(smve, name)(vectors)
+            result = getattr(restored, name)(vectors)
+            np.testing.assert_array_equal(result.indices, expected.indices)
+            np.testing.assert_array_equal(result.values, expected.values)
+
+        with pytest.raises(ValueError, match="fingerprint"):
+            SMVE.from_dict({**config, "fingerprint": "0" * 16})
