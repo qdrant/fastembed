@@ -190,6 +190,8 @@ class OnnxTextModel(OnnxModel[T]):
                 "specific_model_path": specific_model_path,
                 **kwargs,
                 **self._get_worker_init_kwargs(),
+                # the call's own options, for workers that post-process (see TextEmbeddingWorker)
+                "post_process_kwargs": kwargs,
             }
 
             if extra_session_options is not None:
@@ -219,7 +221,13 @@ class OnnxTextModel(OnnxModel[T]):
                     yield batch
 
             yield from restore_order(
-                (batch_indices.popleft(), self._post_process_onnx_output(output, **kwargs))
+                (
+                    batch_indices.popleft(),
+                    # a worker with `post_process` sends results, not an OnnxOutputContext
+                    self._post_process_onnx_output(output, **kwargs)
+                    if isinstance(output, OnnxOutputContext)
+                    else output,
+                )
                 for output in pool.ordered_map(batches(), **params)
             )
 
@@ -238,7 +246,29 @@ class OnnxTextModel(OnnxModel[T]):
 
 
 class TextEmbeddingWorker(EmbeddingWorker[T]):
-    def process(self, items: Iterable[tuple[int, Any]]) -> Iterable[tuple[int, OnnxOutputContext]]:
+    # post-process in the worker, for raw outputs far bigger than the results (vocabulary logits)
+    post_process = False
+
+    def __init__(
+        self,
+        model_name: str,
+        cache_dir: str,
+        post_process_kwargs: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ):
+        # the options of the `embed` call, which the parent would pass to the post-processing
+        self._post_process_kwargs = post_process_kwargs or {}
+        super().__init__(model_name, cache_dir, **kwargs)
+
+    def process(
+        self, items: Iterable[tuple[int, Any]]
+    ) -> Iterable[tuple[int, OnnxOutputContext | list[T]]]:
         for idx, batch in items:
             onnx_output = self.model.onnx_embed(batch)
-            yield idx, onnx_output
+            if self.post_process:
+                results = self.model._post_process_onnx_output(
+                    onnx_output, **self._post_process_kwargs
+                )
+                yield idx, list(results)
+            else:
+                yield idx, onnx_output
