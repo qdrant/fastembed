@@ -1,3 +1,4 @@
+from collections.abc import Iterable
 from typing import Any
 
 import numpy as np
@@ -9,7 +10,7 @@ from fastembed.late_interaction.late_interaction_embedding_base import (
 from fastembed.late_interaction_multimodal.late_interaction_multimodal_embedding_base import (
     LateInteractionMultimodalEmbeddingBase,
 )
-from fastembed.postprocess.utils import compute_center, fingerprint, validate_center
+from fastembed.postprocess import utils
 
 MultiVectorModel = LateInteractionTextEmbeddingBase | LateInteractionMultimodalEmbeddingBase
 MAX_HAMMING_DISTANCE = 65  # 64 bits + 1
@@ -173,7 +174,7 @@ class Muvera:
         self.dim = dim
         self.dim_proj = dim_proj
         self.r_reps = r_reps
-        self.center = validate_center(center, dim)
+        self.center = utils.validate_center(center, dim)
         self.random_seed = random_seed
         # Create r_reps independent SimHash projections for robustness. The bit generator is
         # explicit, since default_rng may switch to another one in a future numpy
@@ -192,7 +193,7 @@ class Muvera:
         )
 
     def _random_matrices_fingerprint(self) -> str:
-        return fingerprint(
+        return utils.fingerprint(
             *(simhash.simhash_vectors for simhash in self.simhash_projections),
             self.dim_reduction_projections,
         )
@@ -326,7 +327,25 @@ class Muvera:
             center=center,
         )
 
-    compute_center = staticmethod(compute_center)
+    @staticmethod
+    def compute_center(multivectors: Iterable[NumpyArray]) -> NumpyArray:
+        """
+        Compute the mean token vector of document multi-vectors, to pass as `center`.
+
+        Take the documents from the corpus that will be searched: a few hundred are enough, while a
+        center from another corpus loses part of the recall. All-zero rows, such as padding, are
+        skipped.
+
+        Args:
+            multivectors (Iterable[NumpyArray]): Document multi-vectors of shape (n_tokens, dim)
+
+        Returns:
+            NumpyArray: Mean token vector of shape (dim,)
+
+        Raises:
+            ValueError: If there are no token vectors
+        """
+        return utils.compute_center(multivectors)
 
     def _get_output_dimension(self) -> int:
         """

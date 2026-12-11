@@ -1,5 +1,6 @@
 import functools
 import os
+from collections.abc import Iterable
 from typing import Any
 
 import numpy as np
@@ -7,8 +8,8 @@ import onnxruntime as ort
 
 from fastembed.common.onnx_model import default_intra_op_threads
 from fastembed.common.types import NumpyArray
+from fastembed.postprocess import utils
 from fastembed.postprocess.muvera import MultiVectorModel
-from fastembed.postprocess.utils import compute_center, fingerprint, validate_center
 from fastembed.sparse.sparse_embedding_base import SparseEmbedding
 
 # Caps the (tokens, width) float32 projection buffer, which onnxruntime keeps for the life of the
@@ -216,7 +217,7 @@ class SMVE:
         self.dim = dim
         self.width = width
         self.k = k
-        self.center = validate_center(center, dim)
+        self.center = utils.validate_center(center, dim)
         self.random_seed = random_seed
         # an explicit bit generator, since default_rng may switch to another one in a future numpy
         generator = np.random.Generator(np.random.PCG64(random_seed))
@@ -248,7 +249,7 @@ class SMVE:
             "k": int(self.k),
             "random_seed": int(self.random_seed),
             "center": None if self.center is None else self.center.tolist(),
-            "fingerprint": fingerprint(self.anchors),
+            "fingerprint": utils.fingerprint(self.anchors),
         }
 
     @classmethod
@@ -282,7 +283,7 @@ class SMVE:
             random_seed=data["random_seed"],
             threads=threads,
         )
-        if fingerprint(smve.anchors) != data["fingerprint"]:
+        if utils.fingerprint(smve.anchors) != data["fingerprint"]:
             raise ValueError(
                 f"The anchors generated from random_seed {data['random_seed']} do not match the "
                 "config's fingerprint: this numpy version generates other numbers for the seed. "
@@ -336,7 +337,25 @@ class SMVE:
             threads=threads,
         )
 
-    compute_center = staticmethod(compute_center)
+    @staticmethod
+    def compute_center(multivectors: Iterable[NumpyArray]) -> NumpyArray:
+        """
+        Compute the mean token vector of document multi-vectors, to pass as `center`.
+
+        Take the documents from the corpus that will be searched: a few hundred are enough, while a
+        center from another corpus loses part of the recall. All-zero rows, such as padding, are
+        skipped.
+
+        Args:
+            multivectors (Iterable[NumpyArray]): Document multi-vectors of shape (n_tokens, dim)
+
+        Returns:
+            NumpyArray: Mean token vector of shape (dim,)
+
+        Raises:
+            ValueError: If there are no token vectors
+        """
+        return utils.compute_center(multivectors)
 
     @property
     def embedding_size(self) -> int:
