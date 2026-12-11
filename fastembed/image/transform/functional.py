@@ -177,16 +177,14 @@ def resize_longest_edge(
         # Width is longer
         new_width = max_size
         new_height = int(new_width / aspect_ratio)
+        if new_height % 2 != 0:
+            new_height += 1
     else:
         # Height is longer
         new_height = max_size
         new_width = int(new_height * aspect_ratio)
-
-    # Ensure even dimensions
-    if new_height % 2 != 0:
-        new_height += 1
-    if new_width % 2 != 0:
-        new_width += 1
+        if new_width % 2 != 0:
+            new_width += 1
 
     # A very narrow image can round down to zero along its shorter edge.
     return image.resize((max(1, new_width), max(1, new_height)), resample)
