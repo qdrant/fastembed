@@ -51,6 +51,7 @@ supported_onnx_models: list[BaseModelDescription] = [
         sources=ModelSource(hf="onnx-community/bge-reranker-v2-m3-ONNX"),
         model_file="onnx/model.onnx",
         additional_files=["onnx/model.onnx_data"],
+        coreml=CoreMLModel(),
     ),
     BaseModelDescription(
         model="BAAI/bge-reranker-v2-m3-int8",
