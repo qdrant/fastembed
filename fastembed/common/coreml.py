@@ -29,6 +29,8 @@ COREML_LENGTHS = (64, 256, 512)
 # smaller batches, e.g. single queries, are faster on the CPU than padded to 16 rows
 COREML_MIN_ROWS = 4
 DEFAULT_COREML_OPTIONS = {"ModelFormat": "MLProgram", "MLComputeUnits": "CPUAndGPU"}
+# their Gemms make onnxruntime write transposed weights into model.mil as text: slow loads, big caches
+COREML_DISABLED_OPTIMIZERS = ("MatMulAddFusion", "MatMul_BatchNormalization_Fusion")
 
 D = TypeVar("D", bound=BaseModelDescription)
 
@@ -93,6 +95,7 @@ class CoreMLRunner:
                 self.model_path,
                 sess_options=session_options,
                 providers=[(COREML_PROVIDER, options), "CPUExecutionProvider"],
+                disabled_optimizers=list(COREML_DISABLED_OPTIMIZERS),
             )
 
         # onnxruntime keys the cache by the model file, not by the overridden shape
@@ -336,8 +339,9 @@ class CoreMLMixin(OnnxModel[T], ModelManagement[D]):
             (stat.st_size, stat.st_mtime_ns, stat.st_ino)
             for stat in map(os.stat, filter(Path.is_file, files))
         ]
-        # onnxruntime reuses a compiled model by its path alone, so the folder changes with the files
-        key = hashlib.sha256(repr((str(model_path), stats)).encode()).hexdigest()[:16]
+        # onnxruntime reuses compiled models by path alone, so key by the files and fusions too
+        key = repr((str(model_path), stats, COREML_DISABLED_OPTIMIZERS))
+        key = hashlib.sha256(key.encode()).hexdigest()[:16]
         tokenizer = getattr(self, "tokenizer", None)
         options = coreml_options(self.providers)  # type: ignore[arg-type]
         cache_dir = Path(
