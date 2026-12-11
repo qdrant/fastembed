@@ -1,9 +1,11 @@
+import json
 from pathlib import Path
 
 import numpy as np
 import pytest
 from PIL import Image
 
+from fastembed.common.preprocessor_utils import load_preprocessor
 from fastembed.image.transform.functional import normalize, resize
 from fastembed.image.transform.operators import (
     CenterCrop,
@@ -13,6 +15,61 @@ from fastembed.image.transform.operators import (
     ResizeLongestEdge,
     Transform,
 )
+
+
+@pytest.mark.parametrize("size", [224, 384])
+@pytest.mark.parametrize("integer_size", [True, False])
+@pytest.mark.parametrize("crop_config", [{}, {"crop_pct": None}, {"crop_pct": 0.875}])
+def test_load_convnext_preprocessor_size(
+    tmp_path: Path, size: int, integer_size: bool, crop_config: dict[str, float | None]
+) -> None:
+    config = {
+        "image_processor_type": "ConvNextFeatureExtractor",
+        "size": size if integer_size else {"shortest_edge": size},
+        **crop_config,
+        "do_rescale": False,
+        "do_normalize": False,
+    }
+    (tmp_path / "preprocessor_config.json").write_text(json.dumps(config), encoding="utf-8")
+    pixels = (np.arange(160 * 320 * 3).reshape(160, 320, 3) % 251).astype(np.uint8)
+    image = Image.fromarray(pixels)
+
+    processor = load_preprocessor(tmp_path)
+    result = processor([image])[0]
+
+    if size == 224:
+        expected = image.resize((512, 256), Image.Resampling.BICUBIC).crop((144, 16, 368, 240))
+    else:
+        expected = image.resize((384, 384), Image.Resampling.BICUBIC)
+    np.testing.assert_array_equal(result, np.asarray(expected).transpose(2, 0, 1))
+
+
+def test_convnext_integer_size_with_resize_disabled() -> None:
+    config = {
+        "image_processor_type": "ConvNextFeatureExtractor",
+        "size": 224,
+        "do_resize": False,
+        "do_normalize": True,
+        "image_mean": [0.5, 0.5, 0.5],
+        "image_std": [0.5, 0.5, 0.5],
+    }
+    image = Image.new("RGB", (20, 10), color=(0, 255, 0))
+
+    result = Compose.from_config(config)([image])[0]
+
+    expected = np.empty((3, 10, 20), dtype=np.float32)
+    expected[0] = -1
+    expected[1] = 1
+    expected[2] = -1
+    np.testing.assert_array_equal(result, expected)
+    assert config["size"] == 224
+
+
+def test_convnext_size_dictionary_requires_shortest_edge() -> None:
+    with pytest.raises(ValueError, match="Size dictionary must contain 'shortest_edge'"):
+        Compose.from_config(
+            {"image_processor_type": "ConvNextFeatureExtractor", "size": {"height": 224}}
+        )
 
 
 def test_center_crop_odd_padding_keeps_batch_shape_and_pixels() -> None:
