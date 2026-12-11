@@ -267,6 +267,8 @@ If the required model files are missing from that cache, initialization with `lo
 
 For ONNX-backed models, `threads` sets the number of threads for the ONNX Runtime session in the calling process. With `embed(..., parallel=N)`, each worker process uses one thread. The CPU memory arena is on by default. FastEmbed releases the arena memory after calls with texts longer than 512 tokens, with batches larger than the default token budget, or with images, so most workloads can keep it on. Calls of shorter texts keep what they used, so the next call doesn't allocate it again. Set `enable_cpu_mem_arena=False` to turn the arena off. Benchmark runtime settings with your workload.
 
+On Apple Silicon, calls of more than a few hundred tokens run the matrix multiplications of float32 models on Apple's Accelerate, through numpy, and the rest on ONNX Runtime. Rerankers such as `BAAI/bge-reranker-base` run about twice as fast this way. Smaller calls stay on ONNX Runtime, which keeps its own copy of those weights, so models whose memory isn't mostly the vocabulary use more of it. It needs numpy linked to Accelerate, as the macOS 14+ wheels are. Set `FASTEMBED_ACCELERATE=0` to turn it off.
+
 ```python
 from fastembed import TextEmbedding
 

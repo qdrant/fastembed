@@ -19,6 +19,12 @@ from numpy.typing import NDArray
 from onnxruntime.capi.onnxruntime_pybind11_state import InvalidArgument
 from tokenizers import Tokenizer
 
+from fastembed.common.accelerate import (
+    AccelerateRunner,
+    accelerate_supported,
+    model_skeleton,
+    shared_weights_options,
+)
 from fastembed.common.onnx_external_data import ONNX_SNAPSHOTS_DIR, link_external_data
 from fastembed.common.types import Device, NumpyArray, OnnxProvider
 from fastembed.common.utils import (
@@ -167,6 +173,8 @@ class OnnxModel(Generic[T]):
     # the `max_batch_tokens` model option, see `_batch_token_budget`
     _max_batch_tokens: int | None = None
     run_options: ort.RunOptions | None = None
+    # large CPU runs on Apple silicon, see `fastembed.common.accelerate`
+    _accelerate: AccelerateRunner | None = None
     # False in parallel workers: a worker stops at the end of its call, which frees all its memory
     _shrink_arenas: bool = True
     # text runs up to this many padded tokens and ATTENTION_LENGTH tokens per text keep the arenas
@@ -292,21 +300,25 @@ class OnnxModel(Generic[T]):
         if "CUDAExecutionProvider" in requested_provider_names:
             preload_pip_cuda_libraries()
 
-        so = ort.SessionOptions()
-        so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-        # onnxruntime plans and caches a memory layout for every new input shape, but fastembed's
-        # shapes change with almost every batch (padded text lengths, a shorter last batch), so
-        # the plans are rarely reused and only make the memory arenas grow.
-        so.enable_mem_pattern = False
+        def session_options() -> ort.SessionOptions:
+            so = ort.SessionOptions()
+            so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            # onnxruntime plans and caches a memory layout for every new input shape, but
+            # fastembed's shapes change with almost every batch (padded text lengths, a shorter
+            # last batch), so the plans are rarely reused and only make the memory arenas grow.
+            so.enable_mem_pattern = False
 
-        if threads is not None:
-            so.intra_op_num_threads = threads
-            so.inter_op_num_threads = threads
-        elif (default_threads := default_intra_op_threads()) is not None:
-            so.intra_op_num_threads = default_threads
+            if threads is not None:
+                so.intra_op_num_threads = threads
+                so.inter_op_num_threads = threads
+            elif (default_threads := default_intra_op_threads()) is not None:
+                so.intra_op_num_threads = default_threads
 
-        if extra_session_options is not None:
-            self.add_extra_session_options(so, extra_session_options)
+            if extra_session_options is not None:
+                self.add_extra_session_options(so, extra_session_options)
+            return so
+
+        so = session_options()
 
         model_path = model_dir / model_file
         link_error: OSError | None = None
@@ -316,8 +328,12 @@ class OnnxModel(Generic[T]):
             # e.g. a read-only cache, which onnxruntime<1.24 loads from all the same
             link_error = e
 
+        self._accelerate = None
+        session = None
+        if requested_provider_names == ["CPUExecutionProvider"] and accelerate_supported():
+            session = self._load_with_accelerate(model_path, onnx_providers, so, session_options)
         try:
-            self.model = ort.InferenceSession(
+            self.model = session or ort.InferenceSession(
                 str(model_path), providers=onnx_providers, sess_options=so
             )
         except Exception:
@@ -339,6 +355,26 @@ class OnnxModel(Generic[T]):
             current_providers = self.model.get_providers()
             if "CUDAExecutionProvider" not in current_providers:
                 warnings.warn(cuda_fallback_message(current_providers), RuntimeWarning)
+
+    def _load_with_accelerate(
+        self,
+        model_path: Path,
+        providers: list[OnnxProvider],
+        so: ort.SessionOptions,
+        session_options: Callable[[], ort.SessionOptions],
+    ) -> ort.InferenceSession | None:
+        """The model's session, reading its weights from the model file like the Accelerate
+        runner's pieces do, so that they share them; None if the model can't be cut."""
+        try:
+            skeleton = model_skeleton(model_path)
+            # first, as it finds out quickest whether the model can be cut
+            self._accelerate = AccelerateRunner(skeleton, model_path, session_options)
+            shared_weights_options(so, model_path)
+            return ort.InferenceSession(skeleton, providers=providers, sess_options=so)
+        except Exception as error:  # noqa: BLE001
+            logger.debug(f"{model_path} runs without Accelerate: {error}")
+            self._accelerate = None
+            return None
 
     def _arenas_to_shrink(self, so: ort.SessionOptions) -> list[str]:
         # onnxruntime rejects "cpu:0" in the list when the CPU arena is off.
@@ -469,6 +505,10 @@ class OnnxModel(Generic[T]):
         state = self._run_state()
         defer = getattr(state, "defer_shrinkage", False)
         state.defer_shrinkage = False
+        if self._accelerate is not None and self._accelerate.wants(onnx_input):
+            # the pieces' arena is released where a window ends, as the session's would be
+            shrink = not defer and self._shrink_arenas
+            return self._accelerate.run(output_names, onnx_input, shrink)
         # the arenas keep what the largest run since the last shrink needed, so a small run after a
         # large one shrinks them too; per model, not per thread, as threads share the arenas
         grows = self._grows_arenas(onnx_input)

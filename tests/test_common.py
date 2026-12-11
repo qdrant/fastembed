@@ -191,3 +191,63 @@ def test_token_batch_pads_like_the_tokenizer(direction: str, length: int | None)
             assert np.array_equal(token_type_ids, [e.type_ids for e in expected])
         else:
             assert token_type_ids is None
+
+
+def test_accelerate_runner_matches_session(tmp_path) -> None:
+    onnx = pytest.importorskip("onnx")
+    import onnxruntime as ort
+    from onnx import TensorProto, external_data_helper, helper, numpy_helper
+
+    from fastembed.common.accelerate import (
+        AccelerateRunner,
+        model_skeleton,
+        shared_weights_options,
+    )
+
+    rng = np.random.default_rng(0)
+    weights = {
+        name: rng.standard_normal(shape, dtype=np.float32)
+        for name, shape in (
+            ("emb", (512, 128)),
+            ("wa", (128, 256)),
+            ("wb", (128, 256)),
+            ("w2", (256, 128)),
+        )
+    }
+    nodes = [
+        helper.make_node("Gather", ["emb", "input_ids"], ["x"]),
+        helper.make_node("MatMul", ["x", "wa"], ["a"]),
+        helper.make_node("MatMul", ["x", "wb"], ["b"]),
+        helper.make_node("Add", ["a", "b"], ["ab"]),
+        helper.make_node("Relu", ["ab"], ["h"]),
+        helper.make_node("MatMul", ["h", "w2"], ["y"]),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        "g",
+        [helper.make_tensor_value_info("input_ids", TensorProto.INT64, [None, None])],
+        [helper.make_tensor_value_info("y", TensorProto.FLOAT, [None, None, 128])],
+        [numpy_helper.from_array(value, name) for name, value in weights.items()],
+    )
+    # laid out like the Hugging Face cache, where the model and data files link to blobs elsewhere
+    model = helper.make_model(graph)
+    external_data_helper.set_external_data(model.graph.initializer[-1], "model.onnx_data")
+    (tmp_path / "blobs").mkdir()
+    (tmp_path / "snapshot").mkdir()
+    onnx.save(model, tmp_path / "blobs" / "abc")
+    (tmp_path / "blobs" / "model.onnx_data").rename(tmp_path / "blobs" / "def")
+    for name, blob in (("model.onnx", "abc"), ("model.onnx_data", "def")):
+        (tmp_path / "snapshot" / name).symlink_to(tmp_path / "blobs" / blob)
+    model_path = tmp_path / "snapshot" / "model.onnx"
+
+    feed = {"input_ids": rng.integers(0, 512, (4, 16))}
+    expected = ort.InferenceSession(str(model_path)).run(None, feed)[0]
+    skeleton = model_skeleton(model_path)
+    assert len(skeleton) < 4096
+    options = ort.SessionOptions()
+    shared_weights_options(options, model_path)
+    assert np.array_equal(ort.InferenceSession(skeleton, options).run(None, feed)[0], expected)
+
+    runner = AccelerateRunner(skeleton, model_path, ort.SessionOptions)
+    assert [kind for kind, _ in runner._steps] == ["ort", "gemm", "gemm", "ort", "gemm"]
+    assert np.allclose(runner.run(None, feed, shrink=True)[0], expected, atol=1e-3)
