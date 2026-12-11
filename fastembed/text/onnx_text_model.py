@@ -219,7 +219,13 @@ class OnnxTextModel(OnnxModel[T]):
                     yield batch
 
             yield from restore_order(
-                (batch_indices.popleft(), self._post_process_onnx_output(output, **kwargs))
+                (
+                    batch_indices.popleft(),
+                    # a worker with `post_process` sends results, not an OnnxOutputContext
+                    self._post_process_onnx_output(output, **kwargs)
+                    if isinstance(output, OnnxOutputContext)
+                    else output,
+                )
                 for output in pool.ordered_map(batches(), **params)
             )
 
@@ -238,7 +244,15 @@ class OnnxTextModel(OnnxModel[T]):
 
 
 class TextEmbeddingWorker(EmbeddingWorker[T]):
-    def process(self, items: Iterable[tuple[int, Any]]) -> Iterable[tuple[int, OnnxOutputContext]]:
+    # post-process in the worker, for raw outputs far bigger than the results (vocabulary logits)
+    post_process = False
+
+    def process(
+        self, items: Iterable[tuple[int, Any]]
+    ) -> Iterable[tuple[int, OnnxOutputContext | list[T]]]:
         for idx, batch in items:
             onnx_output = self.model.onnx_embed(batch)
-            yield idx, onnx_output
+            if self.post_process:
+                yield idx, list(self.model._post_process_onnx_output(onnx_output))
+            else:
+                yield idx, onnx_output
