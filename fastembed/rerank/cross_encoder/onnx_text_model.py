@@ -155,6 +155,7 @@ class OnnxCrossEncoderModel(OnnxModel[float]):
         **kwargs: Any,
     ) -> Iterable[float]:
         validate_batch_size(batch_size)
+        parallel = self._resolve_parallel(parallel)
         is_small = False
 
         if isinstance(pairs, tuple):

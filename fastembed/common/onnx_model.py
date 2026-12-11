@@ -173,6 +173,8 @@ class OnnxModel(Generic[T]):
     _kept_arena_tokens: int = MAX_BATCH_TOKENS
     # whether a run since the last shrink grew the arenas past what `_kept_arena_tokens` needs
     _arenas_grown: bool = False
+    # guards `_arenas_grown`; one for all models, as it's held only while the flag changes
+    _arena_lock = threading.Lock()
 
     @classmethod
     def _get_worker_class(cls) -> type["EmbeddingWorker[T]"]:
@@ -223,9 +225,9 @@ class OnnxModel(Generic[T]):
             return self._max_batch_tokens or None
         return MAX_BATCH_TOKENS
 
-    def _unbudgeted_length(self) -> int:
-        """Batches of texts up to this many tokens hold `batch_size` texts despite the budget."""
-        return 0
+    def _batch_chunks(self) -> tuple[int, int]:
+        """(rows, length): batches of texts up to `length` tokens hold whole chunks of `rows`."""
+        return 1, 0
 
     def _resolve_parallel(self, parallel: int | None) -> int | None:
         """The `parallel` to embed with: as requested, or None where worker processes can't help."""
@@ -276,6 +278,19 @@ class OnnxModel(Generic[T]):
                 onnx_providers = [("CUDAExecutionProvider", {"device_id": device_id})]
         else:
             onnx_providers = ["CPUExecutionProvider"]
+
+        first = onnx_providers[0] if onnx_providers else ""
+        first_name = first if isinstance(first, str) else first[0]
+        if first_name == "CoreMLExecutionProvider" and first_name in available_providers:
+            # fixed-shape CoreML (`CoreMLMixin`) never gets here; onnxruntime's own CoreML runs
+            # slower than the CPU, or fails
+            warnings.warn(
+                f"{getattr(self, 'model_name', model_file)} has no CoreML support, so it runs on "
+                "the CPU",
+                category=UserWarning,
+                stacklevel=6,
+            )
+            onnx_providers = onnx_providers[1:] or ["CPUExecutionProvider"]
 
         requested_provider_names: list[str] = []
         for provider in onnx_providers:
@@ -416,7 +431,7 @@ class OnnxModel(Generic[T]):
         budget: dict[str, Any] = {
             "max_batch_tokens": self._batch_token_budget(),
             "attention_heads": self._attention_heads,
-            "unbudgeted_length": 0 if parallel else self._unbudgeted_length(),
+            "chunks": (1, 0) if parallel else self._batch_chunks(),
         }
         windows: Iterable[list[tuple[list[int], Any]]]
         if tokenizer is None:
@@ -469,9 +484,11 @@ class OnnxModel(Generic[T]):
         state.defer_shrinkage = False
         # the arenas keep what the largest run since the last shrink needed, so a small run after a
         # large one shrinks them too; per model, not per thread, as threads share the arenas
-        grown = self._arenas_grown or self._grows_arenas(onnx_input)
-        shrink = grown and not defer and self._shrink_arenas
-        self._arenas_grown = grown and not shrink
+        grows = self._grows_arenas(onnx_input)
+        with self._arena_lock:
+            shrink = (self._arenas_grown or grows) and not defer and self._shrink_arenas
+            if shrink:
+                self._arenas_grown = False
         run_options = self.run_options if shrink else None
         try:
             return self.model.run(output_names, onnx_input, run_options)  # type: ignore[union-attr]
@@ -505,6 +522,11 @@ class OnnxModel(Generic[T]):
             )
             self.run_options = fallback
             return outputs
+        finally:
+            # marked after the run: a shrink during it can't free the memory it uses
+            if grows and not shrink:
+                with self._arena_lock:
+                    self._arenas_grown = True
 
     @classmethod
     def _select_exposed_session_options(cls, model_kwargs: dict[str, Any]) -> dict[str, Any]:

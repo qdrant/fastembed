@@ -194,6 +194,14 @@ def test_length_sorted_windows_count_each_window_in_one_call():
     ]
 
 
+def test_length_sorted_windows_keep_chunks_whole():
+    lengths = [600] * 3 + [512] * 5 + [100] * 40 + [20] * 70
+    windows = iter_length_sorted_windows(
+        lengths, 64, lambda window: window, max_batch_tokens=2048, chunks=(16, 512)
+    )
+    assert [len(indices) for window in windows for indices, _ in window] == [3, 16, 16, 16, 64, 3]
+
+
 @pytest.mark.parametrize("length", [None, 13])
 @pytest.mark.parametrize("direction", ["right", "left"])
 def test_token_batch_pads_like_the_tokenizer(direction: str, length: int | None) -> None:
