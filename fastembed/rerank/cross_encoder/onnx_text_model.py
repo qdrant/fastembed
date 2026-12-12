@@ -15,7 +15,13 @@ from fastembed.common.onnx_model import (
 )
 from fastembed.common.preprocessor_utils import load_tokenizer
 from fastembed.common.types import Device, NumpyArray
-from fastembed.common.utils import TokenBatch, available_core_count, iter_batch, restore_order
+from fastembed.common.utils import (
+    TokenBatch,
+    available_core_count,
+    iter_batch,
+    restore_order,
+    validate_batch_size,
+)
 from fastembed.parallel_processor import ParallelWorkerPool
 
 
@@ -112,6 +118,7 @@ class OnnxCrossEncoderModel(OnnxModel[float]):
     def _rerank_documents(
         self, query: str, documents: Iterable[str], batch_size: int, **kwargs: Any
     ) -> Iterable[float]:
+        validate_batch_size(batch_size)
         if not hasattr(self, "model") or self.model is None:
             self.load_onnx_model()
         if isinstance(documents, list) and len(documents) == 1:
@@ -147,6 +154,7 @@ class OnnxCrossEncoderModel(OnnxModel[float]):
         extra_session_options: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> Iterable[float]:
+        validate_batch_size(batch_size)
         parallel = self._resolve_parallel(parallel)
         is_small = False
 

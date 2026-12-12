@@ -1,5 +1,8 @@
 import importlib
 import pkgutil
+from functools import partial
+from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -27,6 +30,7 @@ from fastembed.common.utils import (
     mean_pooling,
     normalize,
 )
+from fastembed.rerank.cross_encoder import TextCrossEncoder
 
 
 def test_text_list_supported_models():
@@ -134,6 +138,43 @@ def test_iter_batch_rejects_non_positive_size():
 
     with pytest.raises(ValueError, match="batch_size must be >= 1, got -1"):
         iter_batch([1, 2, 3], -1)
+
+
+@pytest.mark.parametrize("batch_size", [0, -1])
+@pytest.mark.parametrize("operation", ["embed-text", "embed-list", "rerank", "rerank-pairs"])
+def test_onnx_singleton_rejects_invalid_batch_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str, batch_size: int
+) -> None:
+    options = {
+        "specific_model_path": str(tmp_path),
+        "cache_dir": str(tmp_path),
+        "providers": ["CPUExecutionProvider"],
+        "lazy_load": True,
+    }
+    if operation.startswith("embed"):
+        model = TextEmbedding("BAAI/bge-small-en-v1.5", **options)
+        infer = partial(model.embed, "document" if operation == "embed-text" else ["document"])
+    else:
+        model = TextCrossEncoder("Xenova/ms-marco-MiniLM-L-6-v2", **options)
+        if operation == "rerank":
+            infer = partial(model.rerank, "query", ["document"])
+        else:
+            infer = partial(model.rerank_pairs, [("query", "document")])
+
+    tokenizer = Tokenizer(WordLevel({"[UNK]": 0}, unk_token="[UNK]"))
+    tokenizer.pre_tokenizer = Whitespace()
+    tokenizer.enable_padding()
+
+    def run(_outputs, inputs, _options):
+        return [np.ones((len(inputs["input_ids"]), 1), dtype=np.float32)]
+
+    session = SimpleNamespace(get_inputs=lambda: [SimpleNamespace(name="input_ids")], run=run)
+    monkeypatch.setattr(model.model, "model", session, raising=False)
+    monkeypatch.setattr(model.model, "tokenizer", tokenizer, raising=False)
+
+    assert len(list(infer(batch_size=1))) == 1
+    with pytest.raises(ValueError, match="batch_size must be >= 1"):
+        list(infer(batch_size=batch_size))
 
 
 def test_length_sorted_windows_count_each_window_in_one_call():
