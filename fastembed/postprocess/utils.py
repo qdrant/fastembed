@@ -38,7 +38,7 @@ def compute_center(multivectors: Iterable[NumpyArray]) -> NumpyArray:
 
 def validate_center(center: NumpyArray | None, dim: int) -> NumpyArray | None:
     """
-    Check the shape of a center and copy it so callers can reuse the input buffer.
+    Check the shape of a center and return a float32 copy of it.
 
     Args:
         center (NumpyArray | None): Vector of shape (dim,), or None for no centering
