@@ -367,6 +367,7 @@ class Muvera:
 
         Uses document-specific settings: normalizes cluster centers by vector count
         and fills empty clusters using Hamming distance-based selection.
+        Zero rows are ignored when the document contains nonzero tokens.
 
         Args:
             vectors (NumpyArray): Document vectors of shape (n_tokens, dim)
@@ -436,9 +437,11 @@ class Muvera:
             f"Expected vectors of shape (n, {self.dim}), got {vectors.shape}"
         )
 
-        if self.center is not None:
-            # skip zero token vectors (such as padding): centered, they would count as -center
-            vectors = vectors[vectors.any(axis=1)]
+        if self.center is not None or normalize_by_count or fill_empty_clusters:
+            # Padding otherwise makes cluster zero look occupied and dilutes its mean.
+            nonzero = vectors.any(axis=1)
+            if not nonzero.all() and (self.center is not None or nonzero.any()):
+                vectors = vectors[nonzero]
         if len(vectors) == 0:
             raise ValueError("Cannot encode an empty multivector")
         if self.center is not None:
