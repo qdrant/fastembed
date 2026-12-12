@@ -1,5 +1,6 @@
 import os
 from contextlib import contextmanager
+from pathlib import Path
 
 import numpy as np
 import onnxruntime as ort
@@ -342,9 +343,11 @@ class _PolishStemmer:
         return word
 
 
-def test_custom_stemmer_applies_to_documents_and_queries() -> None:
+def test_custom_stemmer_applies_to_documents_and_queries(tmp_path: Path) -> None:
     model = SparseTextEmbedding(
         "Qdrant/bm25",
+        cache_dir=str(tmp_path),
+        local_files_only=True,
         language="polish",
         stemmer=_PolishStemmer(),
         stopwords={"W"},
@@ -364,6 +367,19 @@ def test_custom_stemmer_applies_to_documents_and_queries() -> None:
     }
 
 
+def test_custom_stemmer_without_bundled_stopwords(tmp_path: Path) -> None:
+    model = SparseTextEmbedding(
+        "Qdrant/bm25",
+        cache_dir=str(tmp_path),
+        local_files_only=True,
+        language="polish",
+        stemmer=_PolishStemmer(),
+    )
+    query = next(iter(model.query_embed("W kotami")))
+
+    assert set(query.indices) == {Bm25.compute_token_id("w"), Bm25.compute_token_id("kot")}
+
+
 @pytest.mark.parametrize(
     "disable_stemmer,stopwords,expected",
     [
@@ -376,10 +392,20 @@ def test_custom_stemmer_applies_to_documents_and_queries() -> None:
     ],
 )
 def test_stopword_precedence(
-    stopwords: set[str] | None, disable_stemmer: bool, expected: list[str]
+    tmp_path: Path, stopwords: set[str] | None, disable_stemmer: bool, expected: list[str]
 ) -> None:
+    bundled_path = None
+    if stopwords is None and not disable_stemmer:
+        bundled = tmp_path / "bundled"
+        bundled.mkdir()
+        (bundled / "english.txt").write_text("the\nand\n", encoding="utf-8")
+        bundled_path = str(bundled)
+
     model = Bm25(
         "Qdrant/bm25",
+        cache_dir=str(tmp_path / "cache"),
+        local_files_only=True,
+        specific_model_path=bundled_path,
         stopwords=stopwords,
         disable_stemmer=disable_stemmer,
     )
@@ -397,9 +423,11 @@ def test_custom_and_disabled_stemmer_are_mutually_exclusive() -> None:
         Bm25("Qdrant/bm25", stemmer=_PolishStemmer(), disable_stemmer=True)
 
 
-def test_parallel_matches_serial() -> None:
+def test_parallel_matches_serial(tmp_path: Path) -> None:
     model = SparseTextEmbedding(
         "Qdrant/bm25",
+        cache_dir=str(tmp_path),
+        local_files_only=True,
         language="polish",
         stemmer=_PolishStemmer(),
         stopwords={"w", "kotami"},
