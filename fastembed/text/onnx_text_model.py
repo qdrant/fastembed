@@ -96,26 +96,38 @@ class OnnxTextModel(OnnxModel[T]):
         )
         return self.tokenizer if own else None
 
+    def _needs_type_ids(self) -> bool:
+        # With lazy parallel loading only the workers have a session.
+        session = getattr(self, "model", None)
+        return session is None or any(
+            node.name == "token_type_ids" for node in session.get_inputs()
+        )
+
     def onnx_embed(
         self,
         documents: list[str] | TokenBatch,
         **kwargs: Any,
     ) -> OnnxOutputContext:
+        input_names = {node.name for node in self.model.get_inputs()}  # type: ignore[union-attr]
         if not isinstance(documents, TokenBatch):
             encoded = self.tokenize(documents, **kwargs)
             input_ids = np.array([e.ids for e in encoded])
             attention_mask = np.array([e.attention_mask for e in encoded])
+            type_ids = (
+                np.array([e.type_ids for e in encoded], dtype=np.int64)
+                if "token_type_ids" in input_names
+                else None
+            )
         else:
-            input_ids, attention_mask, _ = documents.pad()
-        input_names = {node.name for node in self.model.get_inputs()}  # type: ignore[union-attr]
+            input_ids, attention_mask, type_ids = documents.pad()
         onnx_input: dict[str, NumpyArray] = {
             "input_ids": np.array(input_ids, dtype=np.int64),
         }
         if "attention_mask" in input_names:
             onnx_input["attention_mask"] = np.array(attention_mask, dtype=np.int64)
         if "token_type_ids" in input_names:
-            onnx_input["token_type_ids"] = np.array(
-                [np.zeros(len(e), dtype=np.int64) for e in input_ids], dtype=np.int64
+            onnx_input["token_type_ids"] = (
+                type_ids if type_ids is not None else np.zeros_like(input_ids, dtype=np.int64)
             )
         onnx_input = self._preprocess_onnx_input(onnx_input, **kwargs)
         model_output = self._run_model(
@@ -174,7 +186,11 @@ class OnnxTextModel(OnnxModel[T]):
                     self._post_process_onnx_output(self.onnx_embed(batch, **kwargs), **kwargs),
                 )
                 for indices, batch in self._length_sorted_batches(
-                    documents, batch_size, self._token_counts, self._batch_tokenizer(**kwargs)
+                    documents,
+                    batch_size,
+                    self._token_counts,
+                    self._batch_tokenizer(**kwargs),
+                    type_ids=self._needs_type_ids(),
                 )
             )
         else:
@@ -210,6 +226,7 @@ class OnnxTextModel(OnnxModel[T]):
                 batch_size,
                 self._token_counts,
                 self._batch_tokenizer(**kwargs),
+                type_ids=self._needs_type_ids(),
                 parallel=True,
             )
 
