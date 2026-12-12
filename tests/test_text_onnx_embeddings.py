@@ -103,6 +103,9 @@ CANONICAL_VECTOR_VALUES = {
     "Qwen/Qwen3-Embedding-0.6B-Q": np.array(
         [-0.01599521, 0.01676456, -0.01195119, -0.07132675, 0.00346729]
     ),
+    "perplexity-ai/pplx-embed-v1-0.6b": np.array(
+        [-0.06758881, 0.00758015, -0.00035971, -0.01785561, 0.07946719]
+    ),
     "google/siglip2-base-patch16-224": np.array(
         [-0.01181389, 0.00737596, 0.01118064, 0.0103095, 0.3451049]
     ),
@@ -409,6 +412,29 @@ def test_quantized_model_reports_onnxruntime_requirement(monkeypatch) -> None:
 
     with pytest.raises(RuntimeError, match="onnxruntime>=1.23"):
         model.load_onnx_model()
+
+
+def test_pplx_embed_applies_tanh_before_normalization() -> None:
+    """pplx-embed is trained to produce tanh(mean pooling), compared by cosine similarity"""
+    model = TextEmbedding(
+        "perplexity-ai/pplx-embed-v1-0.6b",
+        lazy_load=True,
+        specific_model_path="./",  # disable model downloading and loading
+    )
+    token_embeddings = np.array(
+        [[[3.0, 1.0], [1.0, 0.0], [9.0, 9.0]], [[0.5, -1.5], [0.5, -1.5], [0.5, -1.5]]],
+        dtype=np.float32,
+    )
+    output = OnnxOutputContext(
+        model_output=token_embeddings,
+        attention_mask=np.array([[1, 1, 0], [1, 1, 1]], dtype=np.int64),
+    )
+
+    embeddings = np.stack(list(model.model._post_process_onnx_output(output)))
+
+    expected = np.tanh(np.array([[2.0, 0.5], [0.5, -1.5]]))
+    expected /= np.linalg.norm(expected, axis=1, keepdims=True)
+    assert np.allclose(embeddings, expected, atol=1e-6)
 
 
 @pytest.mark.parametrize(
