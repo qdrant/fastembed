@@ -21,7 +21,7 @@ def compute_center(multivectors: Iterable[NumpyArray]) -> NumpyArray:
         NumpyArray: Mean token vector of shape (dim,)
 
     Raises:
-        ValueError: If there are no token vectors
+        ValueError: If there are no token vectors or token dimensions differ
     """
     total: np.ndarray | None = None
     count = 0
@@ -29,6 +29,8 @@ def compute_center(multivectors: Iterable[NumpyArray]) -> NumpyArray:
         token_vectors = np.asarray(vectors, dtype=np.float64)
         token_vectors = token_vectors[token_vectors.any(axis=1)]
         token_sum = token_vectors.sum(axis=0)
+        if total is not None and token_sum.shape != total.shape:
+            raise ValueError(f"Expected token dimension {total.size}, got {token_sum.size}")
         total = token_sum if total is None else total + token_sum
         count += len(token_vectors)
     if total is None or count == 0:
