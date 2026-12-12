@@ -191,3 +191,14 @@ def test_smve_dict_round_trip():
 
         with pytest.raises(ValueError, match="fingerprint"):
             SMVE.from_dict({**config, "fingerprint": "0" * 16})
+
+
+@pytest.mark.parametrize(("encoder", "kwargs"), [(Muvera, {}), (SMVE, {"width": 64})])
+def test_encoder_keeps_its_center_when_input_is_reused(encoder, kwargs):
+    center = np.ones(16, dtype=np.float32)
+    model = encoder(dim=16, center=center, **kwargs)
+    config = model.to_dict()
+
+    center.fill(0)
+
+    assert model.to_dict() == config

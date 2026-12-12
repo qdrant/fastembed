@@ -38,7 +38,7 @@ def compute_center(multivectors: Iterable[NumpyArray]) -> NumpyArray:
 
 def validate_center(center: NumpyArray | None, dim: int) -> NumpyArray | None:
     """
-    Check the shape of a center and convert it to float32.
+    Check the shape of a center and copy it so callers can reuse the input buffer.
 
     Args:
         center (NumpyArray | None): Vector of shape (dim,), or None for no centering
@@ -54,7 +54,7 @@ def validate_center(center: NumpyArray | None, dim: int) -> NumpyArray | None:
         return None
     if np.shape(center) != (dim,):
         raise ValueError(f"Expected center of shape ({dim},), got {np.shape(center)}")
-    return np.asarray(center, dtype=np.float32)
+    return np.array(center, dtype=np.float32, copy=True)
 
 
 def fingerprint(*arrays: np.ndarray) -> str:
