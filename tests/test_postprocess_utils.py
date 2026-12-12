@@ -24,6 +24,15 @@ def test_validate_center():
             validate_center(center, 4)
 
 
+@pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
+def test_reject_nonfinite_center(value):
+    center = np.array([1.0, value], dtype=np.float32)
+    with pytest.raises(ValueError, match="finite"):
+        validate_center(center, 2)
+    with pytest.raises(ValueError, match="finite"):
+        compute_center([center[None, :]])
+
+
 def test_fingerprint():
     matrix = np.arange(6, dtype=np.float32).reshape(2, 3)
     assert len(fingerprint(matrix)) == 16
