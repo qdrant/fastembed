@@ -1,3 +1,4 @@
+import copy
 import os
 import pickle
 from contextlib import contextmanager
@@ -5,6 +6,7 @@ from contextlib import contextmanager
 import numpy as np
 import onnxruntime as ort
 import pytest
+from py_rust_stemmers import SnowballStemmer
 
 from fastembed.sparse.bm25 import Bm25
 from fastembed.sparse.sparse_text_embedding import SparseTextEmbedding
@@ -359,6 +361,19 @@ def test_bm25_pickle_round_trip(tmp_path, options) -> None:
 
     assert next(iter(restored.embed(text))).as_dict() == document
     assert next(iter(restored.query_embed(text))).as_dict() == query
+
+
+@pytest.mark.parametrize(
+    "serialize",
+    [pickle.dumps, copy.deepcopy, lambda m: list(m.embed(["running"], batch_size=1, parallel=2))],
+)
+def test_explicit_snowball_stemmer_points_to_language(tmp_path, serialize) -> None:
+    model = SparseTextEmbedding(
+        "Qdrant/bm25", specific_model_path=str(tmp_path), stemmer=SnowballStemmer("english")
+    )
+    assert next(iter(model.query_embed("running"))).indices.size == 1
+    with pytest.raises(TypeError, match="language="):
+        serialize(model)
 
 
 def test_custom_stemmer_applies_to_documents_and_queries() -> None:

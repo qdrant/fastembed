@@ -28,8 +28,8 @@ from fastembed.sparse.utils.tokenizer import SimpleTokenizer
 class Stemmer(Protocol):
     """Protocol for custom stemmers pluggable into Bm25.
 
-    Any object exposing a `stem_word` method, e.g. `py_rust_stemmers.SnowballStemmer`,
-    satisfies this protocol.
+    Custom stemmers must be pickleable for serialization and parallel embedding.
+    For Snowball stemming, pass `language` to Bm25 instead of a native stemmer instance.
     """
 
     def stem_word(self, word: str) -> str: ...
@@ -189,7 +189,15 @@ class Bm25(SparseTextEmbeddingBase):
         self._cached_stem = lru_cache(maxsize=TOKEN_CACHE_SIZE)(self._stem_token)
         self._cached_token_id = lru_cache(maxsize=TOKEN_CACHE_SIZE)(self.compute_token_id)
 
+    def _check_custom_stemmer(self) -> None:
+        if isinstance(self._custom_stemmer, SnowballStemmer):
+            raise TypeError(
+                'SnowballStemmer cannot be pickled. Pass a language to BM25 (e.g. language="english") '
+                "instead of stemmer=SnowballStemmer(...)."
+            )
+
     def __getstate__(self) -> dict[str, Any]:
+        self._check_custom_stemmer()
         # The native stemmer and per-instance cache wrappers cannot be pickled.
         state = self.__dict__.copy()
         del state["stemmer"], state["_cached_stem"], state["_cached_token_id"]
@@ -243,6 +251,7 @@ class Bm25(SparseTextEmbeddingBase):
             for batch in iter_batch(documents, batch_size):
                 yield from self.raw_embed(batch)
         else:
+            self._check_custom_stemmer()
             if parallel == 0:
                 parallel = available_cpu_count()
 
