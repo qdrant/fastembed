@@ -66,6 +66,13 @@ supported_perplexity_models: list[DenseModelDescription] = [
 ]
 
 
+def _with_cuda_device(provider: OnnxProvider, device_id: int) -> OnnxProvider:
+    name, options = (provider, {}) if isinstance(provider, str) else provider
+    if name == "CUDAExecutionProvider":
+        return name, {**options, "device_id": device_id}
+    return provider
+
+
 class PerplexityLate(LateInteractionMultimodalEmbeddingBase, OnnxMultimodalModel[NumpyArray]):
     def __init__(
         self,
@@ -142,6 +149,10 @@ class PerplexityLate(LateInteractionMultimodalEmbeddingBase, OnnxMultimodalModel
         with (self._model_dir / "processor_config.json").open(encoding="utf-8") as file:
             self._image_processor = PerplexityImageProcessor(json.load(file)["image_processor"])
 
+        providers = self.providers
+        if providers is not None and (device_id := self.device_id) is not None:
+            providers = [_with_cuda_device(provider, device_id) for provider in providers]
+
         # The export splits lookup, vision and language into separate sessions. Use the same
         # provider, session options and model cache handling for each.
         for model, model_file in (
@@ -154,7 +165,7 @@ class PerplexityLate(LateInteractionMultimodalEmbeddingBase, OnnxMultimodalModel
                 model_dir=self._model_dir,
                 model_file=model_file,
                 threads=self.threads,
-                providers=self.providers,
+                providers=providers,
                 cuda=self.cuda,
                 device_id=self.device_id,
                 extra_session_options=self._extra_session_options,
@@ -261,6 +272,7 @@ class PerplexityLate(LateInteractionMultimodalEmbeddingBase, OnnxMultimodalModel
         parallel: int | None = None,
         **kwargs: Any,
     ) -> Iterable[NumpyArray]:
+        kwargs.setdefault("device_id", self.device_id)
         yield from self._embed_documents(
             documents=documents, **self._batch_args(batch_size, parallel), **kwargs
         )
@@ -272,6 +284,7 @@ class PerplexityLate(LateInteractionMultimodalEmbeddingBase, OnnxMultimodalModel
         parallel: int | None = None,
         **kwargs: Any,
     ) -> Iterable[NumpyArray]:
+        kwargs.setdefault("device_id", self.device_id)
         yield from self._embed_images(
             images=images, **self._batch_args(batch_size, parallel), **kwargs
         )

@@ -4,16 +4,21 @@ import pickle
 import platform
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from copy import deepcopy
 from threading import Event
+from unittest.mock import Mock, patch
 
 import numpy as np
+import onnxruntime as ort
 import pytest
 from PIL import Image
 from tokenizers import Tokenizer, models, pre_tokenizers
 
 from fastembed import LateInteractionMultimodalEmbedding
 from fastembed.late_interaction_multimodal.onnx_multimodal_model import OnnxMultimodalModel
+from fastembed.late_interaction_multimodal.perplexity import PerplexityLate
 from fastembed.late_interaction_multimodal.perplexity_preprocessor import PerplexityImageProcessor
+from fastembed.parallel_processor import ParallelWorkerPool
 from tests.config import TEST_MISC_DIR
 from tests.utils import delete_model_cache
 
@@ -304,6 +309,121 @@ def test_perplexity_concurrent_lazy_token_count(tmp_path, monkeypatch):
     assert getattr(model.model, "model", None) is None
     restored = pickle.loads(pickle.dumps(model))
     assert restored.token_count("hello world", include_extension=True) == 3
+
+
+@pytest.mark.parametrize(
+    ("method", "inputs"),
+    [("embed_text", queries), ("embed_image", [TEST_MISC_DIR / "image.jpeg"] * 2)],
+    ids=["text", "image"],
+)
+@pytest.mark.parametrize(
+    ("options", "call_options", "worker_providers"),
+    [
+        (
+            {"cuda": True, "device_id": 1},
+            {},
+            [[("CUDAExecutionProvider", {"device_id": 1})]] * 2,
+        ),
+        (
+            {"providers": ["CUDAExecutionProvider"], "device_id": 1},
+            {},
+            [[("CUDAExecutionProvider", {"device_id": 1})]] * 2,
+        ),
+        (
+            {
+                "providers": [
+                    ("CUDAExecutionProvider", {"device_id": 7, "use_tf32": "0"}),
+                    "CPUExecutionProvider",
+                ],
+                "device_id": 3,
+                "device_ids": [0, 1],
+            },
+            {},
+            [
+                [
+                    ("CUDAExecutionProvider", {"device_id": 0, "use_tf32": "0"}),
+                    "CPUExecutionProvider",
+                ],
+                [
+                    ("CUDAExecutionProvider", {"device_id": 1, "use_tf32": "0"}),
+                    "CPUExecutionProvider",
+                ],
+            ],
+        ),
+        (
+            {"providers": [("CUDAExecutionProvider", {"device_id": 1})]},
+            {},
+            [[("CUDAExecutionProvider", {"device_id": 1})]] * 2,
+        ),
+        (
+            {"cuda": True, "device_id": 1, "device_ids": []},
+            {"device_id": 0},
+            [[("CUDAExecutionProvider", {"device_id": 0})]] * 2,
+        ),
+        (
+            {"providers": ["CPUExecutionProvider"], "device_ids": [0, 1]},
+            {},
+            [["CPUExecutionProvider"]] * 2,
+        ),
+    ],
+    ids=["cuda", "explicit-cuda", "pool-priority", "provider-id", "call-override", "cpu"],
+)
+def test_perplexity_worker_device_selection(
+    tmp_path, monkeypatch, method, inputs, options, call_options, worker_providers
+):
+    configs = {
+        "pplx_onnx_config.json": {
+            "query_template": "[Q] {text}",
+            "image_document_template": "{image}",
+            "image_token": "[IMG]",
+            "image_token_id": 1,
+            "skiplist_token_ids": [],
+        },
+        "processor_config.json": {"image_processor": {}},
+    }
+    for name, config in configs.items():
+        (tmp_path / name).write_text(json.dumps(config), encoding="utf-8")
+
+    def initialize_workers(pool, stream, **kwargs):
+        # Run the pool's actual worker construction synchronously and stop before inference.
+        def process(*, target, args):
+            worker_class, *_, worker_kwargs = args
+            return Mock(start=lambda: worker_class.start(**worker_kwargs))
+
+        with patch.object(pool.ctx, "Process", process):
+            try:
+                pool.start(**kwargs)
+            finally:
+                pool.input_queue.close()
+                pool.output_queue.close()
+        return []
+
+    monkeypatch.setattr(ParallelWorkerPool, "semi_ordered_map", initialize_workers)
+    monkeypatch.setattr(PerplexityLate, "_ensure_tokenizer", lambda self: None)
+    monkeypatch.setattr(
+        "fastembed.late_interaction_multimodal.perplexity.PerplexityImageProcessor", Mock()
+    )
+    providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+    monkeypatch.setattr(ort, "get_available_providers", lambda: providers)
+    session = Mock()
+    session.get_providers.return_value = providers
+    session.get_provider_options.return_value = {}
+    create_session = Mock(return_value=session)
+    monkeypatch.setattr(ort, "InferenceSession", create_session)
+    original_options = deepcopy(options)
+    model = LateInteractionMultimodalEmbedding(
+        "perplexity-ai/pplx-embed-v2-late-0.6b",
+        cache_dir=str(tmp_path),
+        specific_model_path=str(tmp_path),
+        lazy_load=True,
+        **options,
+    )
+    list(getattr(model, method)(inputs, batch_size=1, parallel=2, **call_options))
+
+    assert [call.kwargs["providers"] for call in create_session.call_args_list] == [
+        providers for providers in worker_providers for _ in range(3)
+    ]
+    assert options == original_options
 
 
 def test_get_embedding_size():
