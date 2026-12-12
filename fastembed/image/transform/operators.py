@@ -1,7 +1,7 @@
 import math
-from typing import Any
+from typing import Any, cast
 
-from PIL import Image, ImageOps
+from PIL import ExifTags, Image, ImageOps
 
 from fastembed.common.types import NumpyArray
 from fastembed.image.transform.functional import (
@@ -330,6 +330,17 @@ class Compose:
         If supplied, metadata["image_grid"] records (rows, cols) for each image,
         or (0, 0) for images that are not split.
         """
+        oriented_images: list[Image.Image | NumpyArray] | None = None
+        for index, image in enumerate(images):
+            if not isinstance(image, Image.Image):
+                continue
+            if image.getexif().get(ExifTags.Base.Orientation) in (2, 3, 4, 5, 6, 7, 8):
+                if oriented_images is None:
+                    oriented_images = list(images)
+                oriented_images[index] = ImageOps.exif_transpose(image)
+        if oriented_images is not None:
+            images = cast(list[Image.Image] | list[NumpyArray], oriented_images)
+
         if metadata is not None:
             metadata["image_grid"] = [(0, 0) for _ in images]
         for transform in self.transforms:
