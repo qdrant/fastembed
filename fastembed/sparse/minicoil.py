@@ -393,8 +393,6 @@ class MiniCOIL(
 
 
 class MiniCoilTextEmbeddingWorker(TextEmbeddingWorker[SparseEmbedding]):
-    post_process = True
-
     def init_embedding(self, model_name: str, cache_dir: str, **kwargs: Any) -> MiniCOIL:
         return MiniCOIL(
             model_name=model_name,
