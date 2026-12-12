@@ -33,7 +33,13 @@ def compute_center(multivectors: Iterable[NumpyArray]) -> NumpyArray:
         count += len(token_vectors)
     if total is None or count == 0:
         raise ValueError("Cannot compute a center without token vectors")
-    return (total / count).astype(np.float32)
+    return _finite_center((total / count).astype(np.float32))
+
+
+def _finite_center(center: NumpyArray) -> NumpyArray:
+    if not np.isfinite(center).all():
+        raise ValueError("Center must contain only finite values")
+    return center
 
 
 def validate_center(center: NumpyArray | None, dim: int) -> NumpyArray | None:
@@ -54,7 +60,7 @@ def validate_center(center: NumpyArray | None, dim: int) -> NumpyArray | None:
         return None
     if np.shape(center) != (dim,):
         raise ValueError(f"Expected center of shape ({dim},), got {np.shape(center)}")
-    return np.array(center, dtype=np.float32, copy=True)
+    return _finite_center(np.array(center, dtype=np.float32, copy=True))
 
 
 def fingerprint(*arrays: np.ndarray) -> str:
