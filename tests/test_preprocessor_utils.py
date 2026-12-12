@@ -180,7 +180,9 @@ def test_pad_token_falls_back_to_tokenizer_config(make_model_dir) -> None:
 
 
 def test_missing_pad_token_raises(make_model_dir) -> None:
-    model_dir = make_model_dir(drop_from_tokenizer_config=("pad_token",))
+    model_dir = make_model_dir(
+        drop_from_tokenizer_config=("pad_token",), drop_files=("special_tokens_map.json",)
+    )
 
     with pytest.raises(ValueError, match="Could not find a pad token"):
         load_tokenizer(model_dir)
@@ -346,13 +348,14 @@ def test_pad_token_that_resolves_nowhere_raises(make_model_dir) -> None:
         load_tokenizer(model_dir)
 
 
-def test_pad_token_named_only_in_the_map_resolves(make_model_dir) -> None:
+@pytest.mark.parametrize("pad_token", ["<|mypad|>", {"content": "<|mypad|>", "special": True}])
+def test_pad_token_named_only_in_the_map_resolves(make_model_dir, pad_token) -> None:
     """The map is read first, so it can name a pad token tokenizer.json does not carry."""
     model_dir = make_model_dir(
-        tokenizer_config={"pad_token": "<|mypad|>"},
+        drop_from_tokenizer_config=("pad_token",),
         drop_files=("config.json",),
     )
-    _patch_json(model_dir / "special_tokens_map.json", {"pad_token": "<|mypad|>"})
+    _patch_json(model_dir / "special_tokens_map.json", {"pad_token": pad_token})
 
     tokenizer, specials = load_tokenizer(model_dir)
 
