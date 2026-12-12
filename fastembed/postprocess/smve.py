@@ -361,7 +361,7 @@ class SMVE:
         """
         Encode a document's token vectors into a sparse vector.
 
-        Each dimension holds the average of the token values that landed on it.
+        Each dimension holds the average of the non-zero token values that landed on it.
 
         Args:
             vectors (NumpyArray): Document token vectors of shape (n_tokens, dim)
@@ -399,7 +399,7 @@ class SMVE:
             vectors (NumpyArray): Token vectors of shape (n_tokens, dim). All-zero rows, such as
                 padding, are skipped
             average_by_count (bool): Whether to divide each dimension's sum by the number of
-                tokens that contributed to it (documents) or keep the sum (queries)
+                non-zero values that landed on it (documents) or keep the sum (queries)
 
         Returns:
             SparseEmbedding: Sparse vector with sorted indices in [0, width)
@@ -425,7 +425,7 @@ class SMVE:
                 vectors[start : start + chunk], self.anchors, self.k, self.threads
             )
             sums += np.bincount(indices.ravel(), weights=values.ravel(), minlength=self.width)
-            # A token equal to the center projects to zero and should not dilute the mean.
+            # count only non-zero values: a token equal to the center projects to all zeros
             counts += np.bincount(indices[values != 0], minlength=self.width)
 
         nonzero = np.flatnonzero(counts)

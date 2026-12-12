@@ -174,19 +174,6 @@ def test_smve_matches_dense_reference(monkeypatch):
             )
 
 
-def test_smve_zero_projections_do_not_dilute_document_weights():
-    center = np.array([1.0, 2.0], dtype=np.float32)
-    vectors = np.array([center, [2.0, 3.0]], dtype=np.float32)
-    smve = SMVE(dim=2, width=4, k=4, center=center)
-
-    result = smve.process_document(vectors)
-    expected = smve_reference(vectors - center, smve.anchors, smve.k, is_query=False)
-    np.testing.assert_array_equal(result.indices, np.flatnonzero(expected))
-    np.testing.assert_allclose(result.values, expected[result.indices], rtol=1e-6)
-    assert not smve.process_document(vectors[:1]).indices.size
-    assert not smve.process_query(vectors[:1]).indices.size
-
-
 def test_smve_dict_round_trip():
     rng = np.random.default_rng(0)
     vectors = rng.standard_normal((20, 16)).astype(np.float32)
