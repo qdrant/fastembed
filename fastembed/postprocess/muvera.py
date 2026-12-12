@@ -206,6 +206,10 @@ class Muvera:
         queries are encoded. The fingerprint identifies the random matrices, since numpy does not
         promise to generate the same numbers for a seed in its later versions.
 
+        The fingerprint does not track how zero rows are handled. If an older encoder counted
+        zero rows with `center=None`, re-encode documents that mix zero and nonzero rows before
+        adding new documents to the same index.
+
         Returns:
             dict[str, Any]: The type, dim, k_sim, dim_proj, r_reps, random_seed, center (a list
                 of floats or None) and fingerprint
@@ -367,7 +371,9 @@ class Muvera:
 
         Uses document-specific settings: normalizes cluster centers by vector count
         and fills empty clusters using Hamming distance-based selection.
-        Zero rows are ignored when the document contains nonzero tokens.
+        Zero rows are ignored when the document contains nonzero tokens. If you encoded such
+        documents with `center=None` when zero rows still counted toward cluster means,
+        re-encode them to keep scores consistent.
 
         Args:
             vectors (NumpyArray): Document vectors of shape (n_tokens, dim)
