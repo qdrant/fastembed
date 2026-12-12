@@ -124,8 +124,21 @@ CANONICAL_VECTOR_VALUES = {
     "minishlab/potion-multilingual-128M": np.array(
         [0.02366836, 0.02973341, 0.05140258, -0.00745248, -0.06740689]
     ),
+    "ai-sage/Giga-Embeddings-instruct-480M-0826": np.array(
+        [0.03343035, 0.00602787, -0.01707966, -0.02790254, 0.01724712]
+    ),
+    "ai-sage/Giga-Embeddings-instruct-480M-0826-Q": np.array(
+        [0.03278839, 0.00617765, -0.01787483, -0.02742602, 0.01779515]
+    ),
+    "ai-sage/Giga-Embeddings-instruct-3B-0826": np.array(
+        [0.03041589, 0.01493932, 0.01646385, 0.03122388, -0.00036177]
+    ),
+    "ai-sage/Giga-Embeddings-instruct-3B-0826-Q": np.array(
+        [0.03039104, 0.01452922, 0.01663280, 0.03113442, -0.00041248]
+    ),
 }
 
+GIGA_INSTRUCT_PREFIX = "Instruct: Given a query, retrieve relevant passages\nQuery: "
 PAPR_CODE_INSTRUCT_PREFIX = (
     "Instruct: Given a question about coding, retrieval code or passage that can solve user's "
     "question\nQuery:"
@@ -143,6 +156,10 @@ QUERY_PREFIXES = {
     "Qwen/Qwen3-Embedding-0.6B-Q": QWEN3_INSTRUCT_PREFIX,
     "papr-ai/papr-embed-code-1-0.6b": PAPR_CODE_INSTRUCT_PREFIX,
     "papr-ai/papr-embed-code-1-0.6b-Q": PAPR_CODE_INSTRUCT_PREFIX,
+    "ai-sage/Giga-Embeddings-instruct-480M-0826": GIGA_INSTRUCT_PREFIX,
+    "ai-sage/Giga-Embeddings-instruct-480M-0826-Q": GIGA_INSTRUCT_PREFIX,
+    "ai-sage/Giga-Embeddings-instruct-3B-0826": GIGA_INSTRUCT_PREFIX,
+    "ai-sage/Giga-Embeddings-instruct-3B-0826-Q": GIGA_INSTRUCT_PREFIX,
 }
 CANONICAL_QUERY_VECTOR_VALUES = {
     "google/embeddinggemma-300m": np.array(
@@ -159,6 +176,18 @@ CANONICAL_QUERY_VECTOR_VALUES = {
     ),
     "papr-ai/papr-embed-code-1-0.6b-Q": np.array(
         [-0.03447591, -0.00379669, -0.01115182, -0.10493477, 0.00018882]
+    ),
+    "ai-sage/Giga-Embeddings-instruct-480M-0826": np.array(
+        [0.03777268, 0.02419301, 0.00190911, -0.02844242, 0.03365198]
+    ),
+    "ai-sage/Giga-Embeddings-instruct-480M-0826-Q": np.array(
+        [0.03759605, 0.02447541, 0.00033510, -0.02864130, 0.03321849]
+    ),
+    "ai-sage/Giga-Embeddings-instruct-3B-0826": np.array(
+        [0.02928121, -0.01530977, 0.00845601, 0.01825566, 0.01533436]
+    ),
+    "ai-sage/Giga-Embeddings-instruct-3B-0826-Q": np.array(
+        [0.02919996, -0.01579255, 0.00799836, 0.01833234, 0.01540043]
     ),
 }
 
