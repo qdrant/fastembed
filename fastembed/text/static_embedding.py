@@ -1,4 +1,3 @@
-import itertools
 import json
 import warnings
 from collections.abc import Iterable
@@ -8,7 +7,7 @@ from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
-from tokenizers import Tokenizer
+from tokenizers import CompiledTokenizer, Tokenizer, Truncation
 
 from fastembed.common.model_description import DenseModelDescription, ModelSource
 from fastembed.common.safetensors_utils import load_safetensors
@@ -76,7 +75,7 @@ supported_sqrt_tf_models: list[DenseModelDescription] = [
 ]
 
 
-def load_static_tokenizer(model_dir: Path) -> tuple[Tokenizer, int | None]:
+def load_static_tokenizer(model_dir: Path) -> tuple[CompiledTokenizer, int | None]:
     """Load the tokenizer of a static model: truncated to MAX_LENGTH, without padding.
 
     Returns the tokenizer and the id of its unknown token, if it has one. Unknown tokens carry no
@@ -87,8 +86,9 @@ def load_static_tokenizer(model_dir: Path) -> tuple[Tokenizer, int | None]:
         raise ValueError(f"Could not find tokenizer.json in {model_dir}")
 
     tokenizer = Tokenizer.from_file(str(tokenizer_path))
-    tokenizer.enable_truncation(max_length=MAX_LENGTH)
-    tokenizer.no_padding()
+    tokenizer.truncation = Truncation(MAX_LENGTH)
+    tokenizer.padding = None
+    compiled = tokenizer.compile()
 
     with open(tokenizer_path, encoding="utf-8") as f:
         tokenizer_model = json.load(f)["model"]
@@ -98,7 +98,7 @@ def load_static_tokenizer(model_dir: Path) -> tuple[Tokenizer, int | None]:
         unk_token = tokenizer_model.get("unk_token")
         vocab = tokenizer_model.get("vocab")
         unk_token_id = vocab.get(unk_token) if unk_token and isinstance(vocab, dict) else None
-    return tokenizer, unk_token_id
+    return compiled, unk_token_id
 
 
 class StaticTextEmbedding(TextEmbeddingBase):
@@ -192,7 +192,7 @@ class StaticTextEmbedding(TextEmbeddingBase):
         self.embeddings: NumpyArray | None = None
         self.weights: NumpyArray | None = None
         self.token_mapping: NumpyArray | None = None
-        self.tokenizer: Tokenizer | None = None
+        self.tokenizer: CompiledTokenizer | None = None
         self.unk_token_id: int | None = None
         if not self.lazy_load:
             self.load_model()
@@ -216,14 +216,16 @@ class StaticTextEmbedding(TextEmbeddingBase):
     def _token_ids(self, documents: list[str]) -> tuple[NDArray[np.int64], NDArray[np.int64]]:
         """Tokenize a batch into one flat id array plus the number of ids of each document."""
         assert self.tokenizer is not None
-        # encode_batch_fast skips the character offsets, which are not needed here.
-        encodings = self.tokenizer.encode_batch_fast(
+        encodings = self.tokenizer.encode_batch(
             documents, add_special_tokens=self.ADD_SPECIAL_TOKENS
         )
-        id_lists = [encoding.ids for encoding in encodings]
-        lengths = np.fromiter(map(len, id_lists), dtype=np.int64, count=len(documents))
-        ids = np.fromiter(
-            itertools.chain.from_iterable(id_lists), dtype=np.int64, count=int(lengths.sum())
+        lengths = np.fromiter(map(len, encodings), dtype=np.int64, count=len(documents))
+        # DLPack hands over each document's ids as an int64 array, several times faster than
+        # building them from Python lists of ints.
+        ids = (
+            np.concatenate([np.from_dlpack(encoding.ids_dlpack) for encoding in encodings])
+            if encodings
+            else np.empty(0, dtype=np.int64)
         )
         return ids, lengths
 
