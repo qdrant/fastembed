@@ -1,4 +1,5 @@
 import os
+import pickle
 from contextlib import contextmanager
 
 import numpy as np
@@ -340,6 +341,24 @@ class _PolishStemmer:
             if word.endswith(suffix):
                 return word[: -len(suffix)]
         return word
+
+
+@pytest.mark.parametrize(
+    "options",
+    [{}, {"disable_stemmer": True}, {"language": "polish", "stemmer": _PolishStemmer()}],
+)
+def test_bm25_pickle_round_trip(tmp_path, options) -> None:
+    model = SparseTextEmbedding(
+        "Qdrant/bm25", specific_model_path=str(tmp_path), stopwords={"the"}, **options
+    )
+    text = "the running dogs kotami kotach"
+    document = next(iter(model.embed(text))).as_dict()
+    query = next(iter(model.query_embed(text))).as_dict()
+
+    restored = pickle.loads(pickle.dumps(model))
+
+    assert next(iter(restored.embed(text))).as_dict() == document
+    assert next(iter(restored.query_embed(text))).as_dict() == query
 
 
 def test_custom_stemmer_applies_to_documents_and_queries() -> None:

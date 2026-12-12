@@ -177,18 +177,27 @@ class Bm25(SparseTextEmbeddingBase):
         else:
             self.stopwords = set(self._load_stopwords(self._model_dir, self.language))
 
-        self.stemmer: Stemmer | None
-        if stemmer is not None:
-            self.stemmer = stemmer
-        elif disable_stemmer:
-            self.stemmer = None
-        else:
-            self.stemmer = SnowballStemmer(language)
-
         self.tokenizer = SimpleTokenizer
+        self._init_stemmer_and_caches()
+
+    def _init_stemmer_and_caches(self) -> None:
+        self.stemmer: Stemmer | None = self._custom_stemmer
+        if self.stemmer is None and not self.disable_stemmer:
+            self.stemmer = SnowballStemmer(self.language)
+
         # words repeat across documents: remember what each token stems to and each stem's id
         self._cached_stem = lru_cache(maxsize=TOKEN_CACHE_SIZE)(self._stem_token)
         self._cached_token_id = lru_cache(maxsize=TOKEN_CACHE_SIZE)(self.compute_token_id)
+
+    def __getstate__(self) -> dict[str, Any]:
+        # The native stemmer and per-instance cache wrappers cannot be pickled.
+        state = self.__dict__.copy()
+        del state["stemmer"], state["_cached_stem"], state["_cached_token_id"]
+        return state
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.__dict__.update(state)
+        self._init_stemmer_and_caches()
 
     @classmethod
     def _list_supported_models(cls) -> list[SparseModelDescription]:
