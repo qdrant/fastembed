@@ -474,6 +474,23 @@ class OnnxModel(Generic[T]):
                     encoded.append(np.array(ids, dtype=np.int32))
         return encoded
 
+    def _match_int32_inputs(self, onnx_input: dict[str, Any]) -> dict[str, Any]:
+        """Match int32 graph inputs without changing the arrays used for post-processing."""
+        assert self.model is not None
+        converted = {}
+        for node in self.model.get_inputs():
+            if node.type != "tensor(int32)":
+                continue
+            name = node.name
+            values = onnx_input.get(name)
+            if not isinstance(values, np.ndarray) or values.dtype != np.int64:
+                continue
+            int32_values = values.astype(np.int32)
+            if np.any(int32_values != values):
+                raise ValueError(f"ONNX input {name!r} contains values outside the int32 range")
+            converted[name] = int32_values
+        return {**onnx_input, **converted} if converted else onnx_input
+
     def _run_model_with_shrinkage(
         self, output_names: list[str] | None, onnx_input: dict[str, Any]
     ) -> list[Any]:
@@ -482,6 +499,7 @@ class OnnxModel(Generic[T]):
         state = self._run_state()
         defer = getattr(state, "defer_shrinkage", False)
         state.defer_shrinkage = False
+        onnx_input = self._match_int32_inputs(onnx_input)
         # the arenas keep what the largest run since the last shrink needed, so a small run after a
         # large one shrinks them too; per model, not per thread, as threads share the arenas
         grows = self._grows_arenas(onnx_input)
