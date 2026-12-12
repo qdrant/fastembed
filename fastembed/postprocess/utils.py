@@ -21,7 +21,7 @@ def compute_center(multivectors: Iterable[NumpyArray]) -> NumpyArray:
         NumpyArray: Mean token vector of shape (dim,)
 
     Raises:
-        ValueError: If there are no token vectors or the mean contains non-finite values
+        ValueError: If there are no token vectors
     """
     total: np.ndarray | None = None
     count = 0
@@ -54,7 +54,7 @@ def validate_center(center: NumpyArray | None, dim: int) -> NumpyArray | None:
         NumpyArray | None: The center as a float32 array, or None
 
     Raises:
-        ValueError: If center does not have shape (dim,) or contains non-finite values
+        ValueError: If center does not have shape (dim,)
     """
     if center is None:
         return None
