@@ -425,7 +425,8 @@ class SMVE:
                 vectors[start : start + chunk], self.anchors, self.k, self.threads
             )
             sums += np.bincount(indices.ravel(), weights=values.ravel(), minlength=self.width)
-            counts += np.bincount(indices.ravel(), minlength=self.width)
+            # A token equal to the center projects to zero and should not dilute the mean.
+            counts += np.bincount(indices[values != 0], minlength=self.width)
 
         nonzero = np.flatnonzero(counts)
         pooled = sums[nonzero]
