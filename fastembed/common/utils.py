@@ -78,11 +78,8 @@ def iter_batch(iterable: Iterable[T], size: int) -> Iterable[list[T]]:
 
     def batches() -> Iterable[list[T]]:
         source_iter = iter(iterable)
-        while source_iter:
-            b = list(islice(source_iter, size))
-            if len(b) == 0:
-                break
-            yield b
+        while batch := list(islice(source_iter, size)):
+            yield batch
 
     return batches()
 
