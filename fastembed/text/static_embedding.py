@@ -323,7 +323,7 @@ class StaticTextEmbedding(TextEmbeddingBase):
         group = self.weights is None and len(ids) >= self.GROUP_REPEATS_FROM_TOKENS * len(lengths)
         if self.SQRT_TERM_FREQUENCY or group:
             vocabulary = embeddings.shape[0]
-            doc_index = np.repeat(np.arange(len(lengths)), lengths)
+            doc_index = np.repeat(np.arange(len(lengths), dtype=np.int64), lengths)
             pairs, counts = np.unique(doc_index * vocabulary + rows, return_counts=True)
             rows = pairs % vocabulary
             lengths = np.bincount(pairs // vocabulary, minlength=len(lengths))
@@ -341,7 +341,14 @@ class StaticTextEmbedding(TextEmbeddingBase):
             if scales is None:
                 vectors.sum(axis=0, dtype=np.float32, out=sums[i])
             else:
-                np.einsum("i,ij->j", scales[start:end], vectors, dtype=np.float32, out=sums[i])
+                np.einsum(
+                    "i,ij->j",
+                    scales[start:end],
+                    vectors,
+                    dtype=np.float32,
+                    casting="same_kind",
+                    out=sums[i],
+                )
             start = end
         return sums
 
