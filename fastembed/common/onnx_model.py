@@ -104,6 +104,9 @@ def cuda_fallback_message(current_providers: list[str]) -> str:
 
 # sysctl with the number of performance cores on Apple silicon (macOS 12 and later)
 PERFORMANCE_CORES_SYSCTL = b"hw.perflevel0.physicalcpu"
+# sysctl with the name of the second core type on Apple silicon, "Efficiency" for efficiency cores
+SECOND_CORE_TYPE_SYSCTL = b"hw.perflevel1.name"
+EFFICIENCY_CORE_TYPE = "Efficiency"
 # sysconf with the number of online CPUs, which Python 3.13's PYTHON_CPU_COUNT doesn't change
 ONLINE_CPUS_SYSCONF = "SC_NPROCESSORS_ONLN"
 
@@ -111,18 +114,20 @@ ONLINE_CPUS_SYSCONF = "SC_NPROCESSORS_ONLN"
 def default_intra_op_threads() -> int | None:
     """Threads per session when the caller sets none, or None to keep onnxruntime's default.
 
-    On Apple silicon onnxruntime starts a thread for every two cores, which leaves performance
-    cores idle, and a thread on every core is no faster, since the performance cores then wait
-    for the efficiency cores at every operator. A thread per performance core beats both, up to
-    Python 3.13's PYTHON_CPU_COUNT override. On Linux onnxruntime starts a thread per core of the
-    host and pins each to a core, ignoring a CPU quota, an affinity mask such as a container's
-    cpuset, and PYTHON_CPU_COUNT. The threads follow the CPUs the process may use instead, one per
-    core, and are set even without a limit, which leaves them unpinned: the same count unpinned ran
-    as fast or faster than onnxruntime's pinned threads, and more steadily.
+    On Apple silicon with efficiency cores, one thread per core of the fastest type, up to
+    Python 3.13's PYTHON_CPU_COUNT override, which leaves the efficiency cores out. Chips whose
+    second core type isn't efficiency cores, such as the M5 Ultra's "Super" and "Performance"
+    cores, keep onnxruntime's default of a thread for every two cores. On Linux onnxruntime starts
+    a thread per core of the host and pins each to a core, ignoring a CPU quota, an affinity mask
+    such as a container's cpuset, and PYTHON_CPU_COUNT. The threads follow the CPUs the process may
+    use instead, one per core, and are set even without a limit, which leaves them unpinned.
     """
     try:
         if sys.platform == "darwin":
             cores = _sysctl_int(PERFORMANCE_CORES_SYSCTL)
+            second_core_type = _sysctl_str(SECOND_CORE_TYPE_SYSCTL)
+            if second_core_type not in (None, EFFICIENCY_CORE_TYPE):
+                return None
             # macOS has no quota or affinity mask, so this cap only matters with PYTHON_CPU_COUNT
             return None if cores is None else min(cores, available_cpu_count())
         if sys.platform.startswith("linux"):
@@ -148,6 +153,21 @@ def _sysctl_int(name: bytes) -> int | None:
         if libc.sysctlbyname(name, ctypes.byref(value), ctypes.byref(size), None, 0) != 0:
             return None  # e.g. Intel Macs, which have a single performance level
         return value.value if value.value > 0 else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _sysctl_str(name: bytes) -> str | None:
+    try:
+        import ctypes
+        import ctypes.util
+
+        libc = ctypes.CDLL(ctypes.util.find_library("c"))
+        value = ctypes.create_string_buffer(64)
+        size = ctypes.c_size_t(ctypes.sizeof(value))
+        if libc.sysctlbyname(name, value, ctypes.byref(size), None, 0) != 0:
+            return None  # e.g. a chip with a single performance level
+        return value.value.decode()
     except Exception:  # noqa: BLE001
         return None
 
