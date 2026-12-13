@@ -2,7 +2,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from PIL import Image
+from PIL import ExifTags, Image
 
 from fastembed.image.transform.functional import normalize, resize
 from fastembed.image.transform.operators import (
@@ -137,3 +137,21 @@ def test_open_image_decodes_large_jpegs_at_a_reduced_scale(
     Image.new("RGB", (1600, 1200)).save(path)
     with Compose([ConvertToRGB(), first]).open_image(path) as image:
         assert image.size == expected
+
+
+def test_compose_applies_exif_orientation_to_opened_image(tmp_path: Path) -> None:
+    pixels = np.arange(12, dtype=np.uint8).reshape(2, 2, 3)
+    exif = Image.Exif()
+    exif[ExifTags.Base.Orientation] = 6
+    path = tmp_path / "rotated.png"
+    Image.fromarray(pixels).save(path, exif=exif)
+    processor = Compose.from_config({})
+
+    with processor.open_image(path) as from_path, Image.open(path) as opened:
+        path_pixels, opened_pixels = processor([from_path, opened])
+
+        np.testing.assert_array_equal(opened, pixels)
+        assert opened.size == (2, 2)
+        assert opened.getexif()[ExifTags.Base.Orientation] == 6
+
+    assert np.allclose(path_pixels, opened_pixels)
