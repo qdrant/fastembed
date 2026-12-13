@@ -114,13 +114,9 @@ ONLINE_CPUS_SYSCONF = "SC_NPROCESSORS_ONLN"
 def default_intra_op_threads() -> int | None:
     """Threads per session when the caller sets none, or None to keep onnxruntime's default.
 
-    On Apple silicon with efficiency cores, one thread per core of the fastest type, up to
-    Python 3.13's PYTHON_CPU_COUNT override, which leaves the efficiency cores out. Chips whose
-    second core type isn't efficiency cores, such as the M5 Ultra's "Super" and "Performance"
-    cores, keep onnxruntime's default of a thread for every two cores. On Linux onnxruntime starts
-    a thread per core of the host and pins each to a core, ignoring a CPU quota, an affinity mask
-    such as a container's cpuset, and PYTHON_CPU_COUNT. The threads follow the CPUs the process may
-    use instead, one per core, and are set even without a limit, which leaves them unpinned.
+    On Apple silicon, one thread per core of the fastest type when the other cores are efficiency
+    cores, otherwise onnxruntime's default. On Linux, one thread per core the process may use,
+    where onnxruntime would count every core of the host.
     """
     try:
         if sys.platform == "darwin":
