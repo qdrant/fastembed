@@ -1,12 +1,24 @@
+import json
 import os
+import pickle
 import platform
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from copy import deepcopy
+from threading import Event
+from unittest.mock import Mock, patch
 
 import numpy as np
+import onnxruntime as ort
 import pytest
 from PIL import Image
+from tokenizers import Tokenizer, models, pre_tokenizers
 
 from fastembed import LateInteractionMultimodalEmbedding
+from fastembed.late_interaction_multimodal.onnx_multimodal_model import OnnxMultimodalModel
+from fastembed.late_interaction_multimodal.perplexity import PerplexityLate
+from fastembed.late_interaction_multimodal.perplexity_preprocessor import PerplexityImageProcessor
+from fastembed.parallel_processor import ParallelWorkerPool
 from tests.config import TEST_MISC_DIR
 from tests.utils import delete_model_cache
 
@@ -161,6 +173,259 @@ def test_single_embedding_query(model_cache):
             assert np.allclose(result[:token_num, :abridged_dim], expected_result, atol=2e-3)
 
 
+@pytest.mark.parametrize(
+    ("model_name", "expected_query", "expected_image"),
+    # FP32 Sentence Transformers MultiVectorEncoder on the original Perplexity weights.
+    [
+        pytest.param(
+            "perplexity-ai/pplx-embed-v2-late-0.6b",
+            [
+                [-0.00038, 0.01505, -0.04223, -0.02007, 0.17135, 0.17601],
+                [0.09342, 0.12005, 0.08629, -0.10353, 0.01443, 0.21334],
+                [0.12394, 0.11997, 0.11953, -0.05008, -0.02346, 0.15966],
+            ],
+            [
+                [0.22191, 0.06218, 0.09694, -0.01589, 0.14960, 0.12065],
+                [0.21722, 0.06457, 0.09866, -0.02809, 0.12895, 0.11873],
+                [0.19834, 0.05031, 0.10858, -0.00935, 0.09755, 0.09504],
+            ],
+            id="0.6b",
+        ),
+        pytest.param(
+            "perplexity-ai/pplx-embed-v2-late-9b",
+            [
+                [0.01068, 0.02011, -0.04858, 0.02259, 0.13333, 0.15523],
+                [0.11393, 0.12367, 0.08735, -0.08529, 0.00534, 0.20781],
+                [0.11186, 0.10653, 0.10772, -0.03917, -0.03495, 0.15315],
+            ],
+            [
+                [0.22091, 0.06456, 0.09596, -0.01695, 0.14810, 0.12036],
+                [0.21564, 0.06329, 0.09764, -0.02878, 0.12724, 0.11979],
+                [0.19904, 0.04125, 0.10763, -0.00498, 0.08072, 0.09749],
+            ],
+            marks=pytest.mark.skipif(bool(os.getenv("CI")), reason="9B is too large for CI"),
+            id="9b",
+        ),
+    ],
+)
+def test_perplexity_canonical_vectors(model_cache, model_name, expected_query, expected_image):
+    with model_cache(model_name) as model:
+        query = next(model.embed_text(queries[0]))
+        paths = [TEST_MISC_DIR / "image.jpeg", TEST_MISC_DIR / "small_image.jpeg"]
+        large, small = model.embed_image(paths, batch_size=2)
+        small_alone = next(model.embed_image(paths[1]))
+
+    assert query.shape == (3, 128)
+    assert large.shape == (303, 128)
+    assert small.shape == (39, 128)
+    np.testing.assert_allclose(query[:, :6], expected_query, atol=2e-3)
+    np.testing.assert_allclose(large[:3, :6], expected_image, atol=2e-3)
+    np.testing.assert_allclose(small, small_alone, atol=1e-3)
+
+
+@pytest.mark.parametrize(
+    ("image_size", "expected_grid"),
+    # Transformers 5.19.0 Qwen2-VL smart_resize with the published Perplexity configs.
+    [
+        ((2560, 1210), (1, 56, 120)),
+        ((3584, 1694), (1, 56, 122)),
+        ((1210, 2560), (1, 120, 56)),
+        ((1694, 3584), (1, 122, 56)),
+    ],
+)
+def test_perplexity_image_grid_at_resize_boundary(image_size, expected_grid):
+    processor = PerplexityImageProcessor(
+        {
+            "patch_size": 16,
+            "merge_size": 2,
+            "temporal_patch_size": 2,
+            "min_pixels": 3136,
+            "max_pixels": 1800964,
+            "resample": Image.Resampling.BICUBIC,
+            "rescale_factor": 1 / 255,
+            "image_mean": [0.5, 0.5, 0.5],
+            "image_std": [0.5, 0.5, 0.5],
+        }
+    )
+    pixels, grid = processor(Image.new("RGB", image_size))
+    np.testing.assert_array_equal(grid, [expected_grid])
+    assert pixels.shape == (np.prod(expected_grid), 1536)
+
+
+def test_perplexity_concurrent_lazy_token_count(tmp_path, monkeypatch):
+    tokenizer = Tokenizer(
+        models.WordLevel({"[PAD]": 0, "[UNK]": 1, "hello": 2, "world": 3, "[Q]": 4}, "[UNK]")
+    )
+    tokenizer.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
+    tokenizer.save(str(tmp_path / "tokenizer.json"))
+    configs = {
+        "tokenizer_config.json": {"model_max_length": 8, "pad_token": "[PAD]"},
+        "sentence_bert_config.json": {"query_length": 3, "document_length": 8},
+        "pplx_onnx_config.json": {
+            "query_template": "[Q] {text}",
+            "image_document_template": "{image}",
+            "image_token": "[IMG]",
+            "image_token_id": 5,
+            "skiplist_token_ids": [],
+        },
+    }
+    for name, config in configs.items():
+        (tmp_path / name).write_text(json.dumps(config), encoding="utf-8")
+    model = LateInteractionMultimodalEmbedding(
+        "perplexity-ai/pplx-embed-v2-late-0.6b",
+        specific_model_path=str(tmp_path),
+        lazy_load=True,
+        local_files_only=True,
+    )
+    model = pickle.loads(pickle.dumps(model))
+    tokenizer_loaded, finish_loading, second_started = Event(), Event(), Event()
+    load_tokenizer = OnnxMultimodalModel._load_tokenizer
+
+    def pause_after_base_tokenizer(self, model_dir):
+        load_tokenizer(self, model_dir)
+        tokenizer_loaded.set()
+        assert finish_loading.wait(timeout=10)
+
+    def count_with_extension():
+        second_started.set()
+        return model.token_count("hello world", include_extension=True)
+
+    monkeypatch.setattr(OnnxMultimodalModel, "_load_tokenizer", pause_after_base_tokenizer)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(model.token_count, "hello world")
+        try:
+            assert tokenizer_loaded.wait(timeout=10)
+            second = pool.submit(count_with_extension)
+            assert second_started.wait(timeout=10)
+            # Counting must wait until both tokenizers have been fully configured.
+            with pytest.raises(TimeoutError):
+                second.result(timeout=0.1)
+        finally:
+            finish_loading.set()
+        assert first.result(timeout=10) == 2
+        assert second.result(timeout=10) == 3
+
+    assert model.token_count("hello " * 20) == 3
+    assert getattr(model.model, "model", None) is None
+    restored = pickle.loads(pickle.dumps(model))
+    assert restored.token_count("hello world", include_extension=True) == 3
+
+
+@pytest.mark.parametrize(
+    ("method", "inputs"),
+    [("embed_text", queries), ("embed_image", [TEST_MISC_DIR / "image.jpeg"] * 2)],
+    ids=["text", "image"],
+)
+@pytest.mark.parametrize(
+    ("options", "call_options", "worker_providers"),
+    [
+        (
+            {"cuda": True, "device_id": 1},
+            {},
+            [[("CUDAExecutionProvider", {"device_id": 1})]] * 2,
+        ),
+        (
+            {"providers": ["CUDAExecutionProvider"], "device_id": 1},
+            {},
+            [[("CUDAExecutionProvider", {"device_id": 1})]] * 2,
+        ),
+        (
+            {
+                "providers": [
+                    ("CUDAExecutionProvider", {"device_id": 7, "use_tf32": "0"}),
+                    "CPUExecutionProvider",
+                ],
+                "device_id": 3,
+                "device_ids": [0, 1],
+            },
+            {},
+            [
+                [
+                    ("CUDAExecutionProvider", {"device_id": 0, "use_tf32": "0"}),
+                    "CPUExecutionProvider",
+                ],
+                [
+                    ("CUDAExecutionProvider", {"device_id": 1, "use_tf32": "0"}),
+                    "CPUExecutionProvider",
+                ],
+            ],
+        ),
+        (
+            {"providers": [("CUDAExecutionProvider", {"device_id": 1})]},
+            {},
+            [[("CUDAExecutionProvider", {"device_id": 1})]] * 2,
+        ),
+        (
+            {"cuda": True, "device_id": 1, "device_ids": []},
+            {"device_id": 0},
+            [[("CUDAExecutionProvider", {"device_id": 0})]] * 2,
+        ),
+        (
+            {"providers": ["CPUExecutionProvider"], "device_ids": [0, 1]},
+            {},
+            [["CPUExecutionProvider"]] * 2,
+        ),
+    ],
+    ids=["cuda", "explicit-cuda", "pool-priority", "provider-id", "call-override", "cpu"],
+)
+def test_perplexity_worker_device_selection(
+    tmp_path, monkeypatch, method, inputs, options, call_options, worker_providers
+):
+    configs = {
+        "pplx_onnx_config.json": {
+            "query_template": "[Q] {text}",
+            "image_document_template": "{image}",
+            "image_token": "[IMG]",
+            "image_token_id": 1,
+            "skiplist_token_ids": [],
+        },
+        "processor_config.json": {"image_processor": {}},
+    }
+    for name, config in configs.items():
+        (tmp_path / name).write_text(json.dumps(config), encoding="utf-8")
+
+    def initialize_workers(pool, stream, **kwargs):
+        # Run the pool's actual worker construction synchronously and stop before inference.
+        def process(*, target, args):
+            worker_class, *_, worker_kwargs = args
+            return Mock(start=lambda: worker_class.start(**worker_kwargs))
+
+        with patch.object(pool.ctx, "Process", process):
+            try:
+                pool.start(**kwargs)
+            finally:
+                pool.input_queue.close()
+                pool.output_queue.close()
+        return []
+
+    monkeypatch.setattr(ParallelWorkerPool, "semi_ordered_map", initialize_workers)
+    monkeypatch.setattr(PerplexityLate, "_ensure_tokenizer", lambda self: None)
+    monkeypatch.setattr(
+        "fastembed.late_interaction_multimodal.perplexity.PerplexityImageProcessor", Mock()
+    )
+    providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+    monkeypatch.setattr(ort, "get_available_providers", lambda: providers)
+    session = Mock()
+    session.get_providers.return_value = providers
+    session.get_provider_options.return_value = {}
+    create_session = Mock(return_value=session)
+    monkeypatch.setattr(ort, "InferenceSession", create_session)
+    original_options = deepcopy(options)
+    model = LateInteractionMultimodalEmbedding(
+        "perplexity-ai/pplx-embed-v2-late-0.6b",
+        cache_dir=str(tmp_path),
+        specific_model_path=str(tmp_path),
+        lazy_load=True,
+        **options,
+    )
+    list(getattr(model, method)(inputs, batch_size=1, parallel=2, **call_options))
+
+    assert [call.kwargs["providers"] for call in create_session.call_args_list] == [
+        providers for providers in worker_providers for _ in range(3)
+    ]
+    assert options == original_options
+
+
 def test_get_embedding_size():
     model_name = "Qdrant/colpali-v1.3-fp16"
     assert LateInteractionMultimodalEmbedding.get_embedding_size(model_name) == 128
@@ -169,6 +434,9 @@ def test_get_embedding_size():
     assert LateInteractionMultimodalEmbedding.get_embedding_size(model_name) == 128
 
     model_name = "Qdrant/colmodernvbert"
+    assert LateInteractionMultimodalEmbedding.get_embedding_size(model_name) == 128
+
+    model_name = "perplexity-ai/pplx-embed-v2-late-9b"
     assert LateInteractionMultimodalEmbedding.get_embedding_size(model_name) == 128
 
 
