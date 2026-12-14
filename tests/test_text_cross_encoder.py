@@ -116,6 +116,17 @@ def test_batch_rerank(model_cache, model_name: str) -> None:
 
 
 @pytest.mark.parametrize("model_name", ["Xenova/ms-marco-MiniLM-L-6-v2"])
+def test_rerank_single_str_document(model_cache, model_name: str) -> None:
+    with model_cache(model_name) as model:
+        query = "What is the capital of France?"
+        document = "Paris is the capital of France."
+        scores = list(model.rerank(query, document))
+        expected = list(model.rerank(query, [document]))
+        assert len(scores) == 1, f"Expected one score for a str document, got {len(scores)}"
+        assert np.allclose(scores, expected, atol=1e-5)
+
+
+@pytest.mark.parametrize("model_name", ["Xenova/ms-marco-MiniLM-L-6-v2"])
 def test_lazy_load(model_name: str) -> None:
     is_ci = os.getenv("CI")
     model = TextCrossEncoder(model_name=model_name, lazy_load=True)
