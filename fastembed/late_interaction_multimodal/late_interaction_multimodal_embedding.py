@@ -8,6 +8,7 @@ from fastembed.common.model_description import DenseModelDescription
 from fastembed.common.types import Device, NumpyArray
 from fastembed.late_interaction_multimodal.colmodernvbert import ColModernVBERT
 from fastembed.late_interaction_multimodal.colpali import ColPali
+from fastembed.late_interaction_multimodal.frida_v2 import FridaV2
 from fastembed.late_interaction_multimodal.late_interaction_multimodal_embedding_base import (
     LateInteractionMultimodalEmbeddingBase,
 )
@@ -16,6 +17,7 @@ from fastembed.late_interaction_multimodal.late_interaction_multimodal_embedding
 class LateInteractionMultimodalEmbedding(LateInteractionMultimodalEmbeddingBase):
     EMBEDDINGS_REGISTRY: ClassVar[list[type[LateInteractionMultimodalEmbeddingBase]]] = [
         ColPali,
+        FridaV2,
         ColModernVBERT,
     ]
 
