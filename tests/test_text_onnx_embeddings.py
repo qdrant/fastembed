@@ -602,3 +602,33 @@ def test_siglip_respects_padded_batch_token_budget(
     assert [embedding.argmax() for embedding in embeddings] == [2, 3, 4]
     assert pool.ordered_map.called is (parallel is not None)
     assert batch_shapes == expected_shapes
+
+
+@pytest.mark.parametrize("parallel", [None, 2])
+@pytest.mark.parametrize("documents", [["hello"], ["hello world", "hello"]])
+def test_text_model_preserves_token_type_ids(
+    monkeypatch: pytest.MonkeyPatch, documents: list[str], parallel: int | None
+) -> None:
+    from tokenizers.processors import TemplateProcessing
+
+    tokenizer = Tokenizer(WordLevel({"[PAD]": 0, "hello": 1, "world": 2}))
+    tokenizer.pre_tokenizer = Whitespace()
+    tokenizer.post_processor = TemplateProcessing(single="$A:1")
+    tokenizer.enable_padding(pad_type_id=0)
+
+    model: onnx_text_model.OnnxTextModel[np.ndarray] = onnx_text_model.OnnxTextModel()
+    monkeypatch.setattr(model, "_get_worker_class", Mock())
+    model.tokenizer = tokenizer
+    session = Mock()
+    session.get_inputs.return_value = [SimpleNamespace(name="token_type_ids")]
+    monkeypatch.setattr(model, "model", session, raising=False)
+    monkeypatch.setattr(model, "_run_model", lambda onnx_input, **_: onnx_input["token_type_ids"])
+    monkeypatch.setattr(model, "_post_process_onnx_output", lambda output: output.model_output)
+    pool = Mock()
+    pool.ordered_map.side_effect = lambda batches, **_: map(model.onnx_embed, batches)
+    monkeypatch.setattr(onnx_text_model, "ParallelWorkerPool", Mock(return_value=pool))
+
+    rows = model._embed_documents("model", ".", documents, batch_size=2, parallel=parallel)
+    np.testing.assert_array_equal(
+        list(rows), [e.type_ids for e in tokenizer.encode_batch(documents)]
+    )
