@@ -128,6 +128,24 @@ def test_iter_batch_accepts_positive_size():
     assert list(iter_batch([1, 2, 3, 4, 5], 3)) == [[1, 2, 3], [4, 5]]
 
 
+def test_iter_batch_does_not_require_a_sized_iterator():
+    # DataLoader iterators over streaming datasets expose __len__ but have no sampler length.
+    class Stream:
+        def __init__(self):
+            self.items = iter(["first", "second", "last"])
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            return next(self.items)
+
+        def __len__(self):
+            raise TypeError("unsized sampler")
+
+    assert list(iter_batch(Stream(), 2)) == [["first", "second"], ["last"]]
+
+
 def test_iter_batch_rejects_non_positive_size():
     with pytest.raises(ValueError, match="batch_size must be >= 1, got 0"):
         iter_batch([1, 2, 3], 0)
