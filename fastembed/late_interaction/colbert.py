@@ -83,6 +83,8 @@ class Colbert(LateInteractionTextEmbeddingBase, OnnxTextModel[NumpyArray]):
         onnx_input["attention_mask"] = np.insert(
             onnx_input["attention_mask"].astype(np.int64), 1, 1, axis=1
         )
+        if "token_type_ids" in onnx_input:
+            onnx_input["token_type_ids"] = np.insert(onnx_input["token_type_ids"], 1, 0, axis=1)
         return onnx_input
 
     def tokenize(self, documents: list[str], is_doc: bool = True, **kwargs: Any) -> list[Encoding]:
