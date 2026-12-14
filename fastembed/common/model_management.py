@@ -558,9 +558,6 @@ class ModelManagement(Generic[T]):
             return model_dir
 
         if local_files_only:
-            logger.error(
-                f"Could not find the model tar.gz file at {model_dir} and local_files_only=True."
-            )
             raise ValueError(
                 f"Could not find the model tar.gz file at {model_dir} and local_files_only=True."
             )
@@ -767,9 +764,10 @@ class ModelManagement(Generic[T]):
                     )
 
             if local_files_only:
-                logger.error("Could not find model in cache_dir")
-                break
-            elif retries > 0:
+                raise ValueError(
+                    f"Could not find model {model.model} in {cache_dir} (local_files_only=True)."
+                )
+            if retries > 0:
                 logger.error(
                     f"Could not download model from either source, sleeping for {sleep} seconds, {retries} retries left."
                 )
