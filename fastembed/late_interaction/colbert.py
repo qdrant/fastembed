@@ -253,6 +253,13 @@ class Colbert(LateInteractionTextEmbeddingBase, OnnxTextModel[NumpyArray]):
         }
         # ensure not to overflow after adding document-marker
         max_length = tokenizer.truncation["max_length"] - self.RESERVED_MARKER_TOKENS
+        # Padding runs after truncation and can round the document back up into the
+        # marker's slot (e.g. 511 tokens padded to a multiple of 8).
+        padding = tokenizer.padding
+        multiple = padding.get("pad_to_multiple_of")
+        if multiple and max_length % multiple:
+            padding["pad_to_multiple_of"] = None
+            tokenizer.enable_padding(**padding)
         truncation_direction = tokenizer.truncation["direction"]
         tokenizer.enable_truncation(max_length=max_length, direction=truncation_direction)
         query_tokenizer.enable_truncation(max_length=max_length, direction=truncation_direction)
