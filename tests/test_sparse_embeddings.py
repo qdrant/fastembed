@@ -1,13 +1,13 @@
 import os
 from contextlib import contextmanager
 
-import pytest
 import numpy as np
+import onnxruntime as ort
+import pytest
 
 from fastembed.sparse.bm25 import Bm25
 from fastembed.sparse.sparse_text_embedding import SparseTextEmbedding
 from tests.utils import delete_model_cache, is_manual_run, should_test_model
-
 
 CANONICAL_COLUMN_VALUES = {
     "prithivida/Splade_PP_en_v1": {
@@ -149,7 +149,7 @@ def model_cache():
     yield get_model
 
     if is_ci:
-        for name, model in cache.items():
+        for model in cache.values():
             delete_model_cache(model.model._model_dir)
     cache.clear()
 
@@ -243,6 +243,22 @@ def test_parallel_processing(model_cache, model_name: str) -> None:
             # assert np.allclose(sparse_embedding.values, sparse_embedding_all.values, atol=1e-3)
 
 
+def test_minicoil_colliding_oov_words(model_cache) -> None:
+    # Both texts are two out-of-vocabulary words. "token49516" and "token56101" hash to the
+    # same index, "token49517" does not. Qdrant rejects sparse vectors with repeated indices.
+    colliding, control = "token49516 token56101", "token49516 token49517"
+
+    with model_cache("Qdrant/minicoil-v1") as model:
+        doc, control_doc = model.embed([colliding, control])
+        query, control_query = model.query_embed([colliding, control])
+
+    assert control_doc.indices.size == control_query.indices.size == 2
+    assert doc.indices.tolist() == query.indices.tolist() == control_doc.indices[:1].tolist()
+    # the document sums both words' weights at the shared index, the query keeps 1.0 there
+    assert doc.values.tolist() == pytest.approx([control_doc.values.sum()])
+    assert query.values.tolist() == [1.0]
+
+
 def test_stem_with_stopwords_and_punctuation(model_cache) -> None:
     with model_cache("Qdrant/bm25") as model:
         bm25_instance = model.model
@@ -288,6 +304,13 @@ def test_stem_case_insensitive_stopwords(model_cache) -> None:
         assert result == expected, f"Expected {expected}, but got {result}"
         bm25_instance.stopwords = original_stopwords
         bm25_instance.punctuation = original_punctuation
+
+
+def test_stem_cache_skips_overlong_tokens() -> None:
+    model = Bm25("Qdrant/bm25", language="english")
+
+    assert model._stem(["running", "x" * 41]) == ["run"]
+    assert model._cached_stem.cache_info().currsize == 1
 
 
 @pytest.mark.parametrize("disable_stemmer", [True, False])
@@ -407,6 +430,17 @@ def test_if_splade_query_embed_is_inference_free() -> None:
 
     if is_ci:
         delete_model_cache(model.model._model_dir)
+
+
+@pytest.mark.skipif(
+    "CoreMLExecutionProvider" not in ort.get_available_providers(), reason="needs CoreML"
+)
+def test_coreml_without_support_runs_on_cpu() -> None:
+    with pytest.warns(UserWarning, match="has no CoreML support"):
+        model = SparseTextEmbedding(
+            "Qdrant/bm42-all-minilm-l6-v2-attentions", providers=["CoreMLExecutionProvider"]
+        )
+    assert model.model.model.get_providers() == ["CPUExecutionProvider"]
 
 
 @pytest.mark.parametrize("model_name", ["prithivida/Splade_PP_en_v1"])

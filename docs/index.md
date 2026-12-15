@@ -11,7 +11,7 @@ FastEmbed is a lightweight, fast, Python library built for embedding generation.
     - Default is Flag Embedding, which has shown good results on the [MTEB](https://huggingface.co/spaces/mteb/leaderboard) leaderboard
     - List of [supported models](https://qdrant.github.io/fastembed/examples/Supported_Models/) - including multilingual models
 
-Here is an example for [Retrieval Embedding Generation](https://qdrant.github.io/fastembed/examples/Retrieval%20with%20FastEmbed/) and how to use [FastEmbed with Qdrant](https://qdrant.github.io/fastembed/examples/Usage_With_Qdrant/).
+Here is an example for [Retrieval Embedding Generation](https://qdrant.github.io/fastembed/qdrant/Retrieval_with_FastEmbed/) and how to use [FastEmbed with Qdrant](https://qdrant.github.io/fastembed/qdrant/Usage_With_Qdrant/).
 
 ## 🚀 Installation
 
@@ -35,6 +35,28 @@ documents: list[str] = [
 embedding_model = TextEmbedding()
 embeddings: list[np.ndarray] = embedding_model.embed(documents)
 ```
+
+## Model cache
+
+FastEmbed downloads model files the first time a model is initialized. By default, the cache directory is named `fastembed_cache` inside the system temporary directory. If that directory is cleaned up between runs, models may need to be downloaded again.
+
+To use a persistent cache directory, pass `cache_dir` when creating a model:
+
+```python
+import os
+
+from fastembed import TextEmbedding
+
+embedding_model = TextEmbedding(cache_dir=os.path.expanduser("~/.cache/fastembed"))
+```
+
+You can also set the `FASTEMBED_CACHE_PATH` environment variable to choose the default cache directory for model classes that do not receive an explicit `cache_dir`:
+
+```bash
+export FASTEMBED_CACHE_PATH=$HOME/.cache/fastembed
+```
+
+When running FastEmbed in a container, mount the cache directory as a volume so downloaded model files are kept when the container is recreated. The container user must be able to write to the volume.
 
 ## Usage with Qdrant
 

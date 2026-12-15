@@ -1,24 +1,25 @@
 import warnings
-from typing import Any, Iterable, Sequence, Type
+from collections.abc import Iterable, Sequence
 from dataclasses import asdict
+from typing import Any, ClassVar
 
-from fastembed.common.types import NumpyArray, OnnxProvider, Device
+from fastembed.common.model_description import DenseModelDescription, ModelSource, PoolingType
+from fastembed.common.types import Device, NumpyArray, OnnxProvider
+from fastembed.text.builtin_sentence_embedding import BuiltinSentenceEmbedding
 from fastembed.text.clip_embedding import CLIPOnnxEmbedding
 from fastembed.text.custom_text_embedding import CustomTextEmbedding
-from fastembed.text.pooled_normalized_embedding import PooledNormalizedEmbedding
-from fastembed.text.pooled_embedding import PooledEmbedding
-from fastembed.text.multitask_embedding import JinaEmbeddingV3
-from fastembed.text.builtin_sentence_embedding import BuiltinSentenceEmbedding
 from fastembed.text.last_token_normalized_embedding import LastTokenNormalizedEmbedding
+from fastembed.text.multitask_embedding import JinaEmbeddingV3
 from fastembed.text.onnx_embedding import OnnxTextEmbedding
+from fastembed.text.pooled_embedding import PooledEmbedding
+from fastembed.text.pooled_normalized_embedding import PooledNormalizedEmbedding
 from fastembed.text.siglip_embedding import SiglipOnnxTextEmbedding
-from fastembed.text.static_embedding import StaticTextEmbedding
+from fastembed.text.static_embedding import SqrtTfStaticEmbedding, StaticTextEmbedding
 from fastembed.text.text_embedding_base import TextEmbeddingBase
-from fastembed.common.model_description import DenseModelDescription, ModelSource, PoolingType
 
 
 class TextEmbedding(TextEmbeddingBase):
-    EMBEDDINGS_REGISTRY: list[Type[TextEmbeddingBase]] = [
+    EMBEDDINGS_REGISTRY: ClassVar[list[type[TextEmbeddingBase]]] = [
         OnnxTextEmbedding,
         CLIPOnnxEmbedding,
         SiglipOnnxTextEmbedding,
@@ -28,6 +29,7 @@ class TextEmbedding(TextEmbeddingBase):
         BuiltinSentenceEmbedding,
         LastTokenNormalizedEmbedding,
         StaticTextEmbedding,
+        SqrtTfStaticEmbedding,
         CustomTextEmbedding,
     ]
 
@@ -119,8 +121,17 @@ class TextEmbedding(TextEmbeddingBase):
                     instead of downloading the model.
                 enable_cpu_mem_arena (bool): For onnx models, whether onnxruntime uses its CPU
                     memory arena. Defaults to onnxruntime's own default.
+                max_batch_tokens (int): For onnx models, the most padded tokens in a batch of
+                    long texts; a batch still holds at most `batch_size` texts. Defaults to
+                    2048, 0 turns the limit off.
                 mmap (bool): For static models (minishlab potion), whether to memory-map the
                     embedding matrix instead of reading it into memory. Defaults to False.
+                coreml_lengths (Sequence[int]): For CoreML, the token lengths to compile.
+                    Longer texts run on the CPU, batched by `max_batch_tokens` as without
+                    CoreML. Each length takes its own memory and load time, while more lengths
+                    pad less. Lengths over the model's limit are replaced by the limit, e.g. 77
+                    for CLIP. The constructor loads all of them, or with `lazy_load=True` each
+                    on first use. Defaults to (64, 256, 512).
         """
         super().__init__(model_name, cache_dir, threads, **kwargs)
         if model_name.lower() == "jinaai/jina-embeddings-v2-base-de":
@@ -201,6 +212,7 @@ class TextEmbedding(TextEmbeddingBase):
                 If > 1, data-parallel encoding will be used, recommended for offline encoding of large datasets.
                 If 0, use all available cores.
                 If None, don't use data-parallel processing, use default onnxruntime threading instead.
+                Ignored with CoreML, which runs in this process.
 
         Returns:
             List of embeddings, one per document
@@ -233,6 +245,14 @@ class TextEmbedding(TextEmbeddingBase):
         """
         # This is model-specific, so that different models can have specialized implementations
         yield from self.model.passage_embed(texts, **kwargs)
+
+    def warmup(self, lengths: Sequence[int] | None = None) -> None:
+        """Loads the model and, for CoreML, loads `lengths` (all by default) up front, compiling
+        them the first time. Without `lazy_load=True`, the constructor already loads them all.
+
+        `lengths` must be among the model's CoreML lengths, after the model's limit applies.
+        """
+        self.model.warmup(lengths)
 
     def token_count(
         self, texts: str | Iterable[str], batch_size: int = 1024, **kwargs: Any
