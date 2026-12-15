@@ -229,6 +229,15 @@ class ModelManagement(Generic[T]):
             Path: The path to the model directory.
         """
 
+        unreadable_metadata = object()
+
+        def _read_file_metadata(metadata_file: Path) -> Any:
+            try:
+                return json.loads(metadata_file.read_text())
+            except (json.JSONDecodeError, UnicodeDecodeError) as e:
+                logger.warning(f"Ignoring invalid cache metadata in {metadata_file}: {e!s}")
+                return unreadable_metadata
+
         def _repo_relative_path(relative_path: Path) -> str:
             # Cached files are stored under `snapshots/<revision>/<repo_path>`. Strip that
             # prefix so the remainder matches a repo file's path, which may itself be nested
@@ -330,8 +339,10 @@ class ModelManagement(Generic[T]):
                 )
                 metadata_file = snapshot_dir / cls.METADATA_FILE
                 if metadata_file.exists():
-                    metadata = json.loads(metadata_file.read_text())
-                    if not _verify_files_from_metadata(snapshot_dir, metadata, repo_files=[]):
+                    metadata = _read_file_metadata(metadata_file)
+                    if metadata is not unreadable_metadata and not _verify_files_from_metadata(
+                        snapshot_dir, metadata, repo_files=[]
+                    ):
                         # A size mismatch on one of this model's own files (its weights, or
                         # whatever else its description lists) means loading would later fail
                         # with a cryptic error, so the snapshot is not offered at all. A
@@ -406,8 +417,12 @@ class ModelManagement(Generic[T]):
         verified_metadata = False
 
         # a forced download re-fetches every file, so show progress and re-collect the metadata
-        if not kwargs.get("force_download") and snapshot_dir.exists() and metadata_file.exists():
-            metadata = json.loads(metadata_file.read_text())
+        if (
+            not kwargs.get("force_download")
+            and snapshot_dir.exists()
+            and metadata_file.exists()
+            and (metadata := _read_file_metadata(metadata_file)) is not unreadable_metadata
+        ):
             # metadata lacking a requested file, e.g. a new model_file, can't vouch for it
             requested_files = {f.path for f in repo_files if f.path in allow_patterns}
             stored_files = {_repo_relative_path(Path(rel_path)) for rel_path in metadata}
