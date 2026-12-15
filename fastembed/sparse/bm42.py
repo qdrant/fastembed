@@ -1,13 +1,15 @@
 import math
 import string
+from collections.abc import Iterable, Sequence
 from pathlib import Path
-from typing import Any, Iterable, Sequence, Type
+from typing import Any
 
 import mmh3
 import numpy as np
 from py_rust_stemmers import SnowballStemmer
 
 from fastembed.common import OnnxProvider
+from fastembed.common.model_description import ModelSource, SparseModelDescription
 from fastembed.common.onnx_model import OnnxOutputContext
 from fastembed.common.types import Device
 from fastembed.common.utils import define_cache_dir
@@ -16,7 +18,6 @@ from fastembed.sparse.sparse_embedding_base import (
     SparseTextEmbeddingBase,
 )
 from fastembed.text.onnx_text_model import OnnxTextModel, TextEmbeddingWorker
-from fastembed.common.model_description import SparseModelDescription, ModelSource
 
 supported_bm42_models: list[SparseModelDescription] = [
     SparseModelDescription(
@@ -26,7 +27,7 @@ supported_bm42_models: list[SparseModelDescription] = [
         license="apache-2.0",
         size_in_GB=0.09,
         sources=ModelSource(hf="Qdrant/all_miniLM_L6_v2_with_attentions"),
-        model_file="model.onnx",
+        model_file="model_attention_mask.onnx",
         additional_files=["stopwords.txt"],
         requires_idf=True,
     ),
@@ -61,7 +62,7 @@ class Bm42(SparseTextEmbeddingBase, OnnxTextModel[SparseEmbedding]):
     WARNING: This model is expected to be used with `modifier="idf"` in the sparse vector index of Qdrant.
     """
 
-    ONNX_OUTPUT_NAMES = ["attention_6"]
+    ONNX_OUTPUT_NAMES = ["attention_6"]  # noqa: RUF012
 
     def __init__(
         self,
@@ -106,6 +107,7 @@ class Bm42(SparseTextEmbeddingBase, OnnxTextModel[SparseEmbedding]):
         self.providers = providers
         self.lazy_load = lazy_load
         self._extra_session_options = self._select_exposed_session_options(kwargs)
+        self._max_batch_tokens = self._select_max_batch_tokens(kwargs)
 
         # List of device ids, that can be used for data parallel processing in workers
         self.device_ids = device_ids
@@ -115,7 +117,7 @@ class Bm42(SparseTextEmbeddingBase, OnnxTextModel[SparseEmbedding]):
         self.device_id: int | None = None
         if device_id is not None:
             self.device_id = device_id
-        elif self.device_ids is not None:
+        elif self.device_ids:
             self.device_id = self.device_ids[0]
 
         self.model_description = self._get_model_description(model_name)
@@ -359,7 +361,7 @@ class Bm42(SparseTextEmbeddingBase, OnnxTextModel[SparseEmbedding]):
             yield SparseEmbedding.from_dict(self._query_rehash(token for token, _ in stemmed))
 
     @classmethod
-    def _get_worker_class(cls) -> Type[TextEmbeddingWorker[SparseEmbedding]]:
+    def _get_worker_class(cls) -> type[TextEmbeddingWorker[SparseEmbedding]]:
         return Bm42TextEmbeddingWorker
 
     def token_count(
@@ -369,9 +371,12 @@ class Bm42(SparseTextEmbeddingBase, OnnxTextModel[SparseEmbedding]):
 
 
 class Bm42TextEmbeddingWorker(TextEmbeddingWorker[SparseEmbedding]):
+    post_process = True
+
     def init_embedding(self, model_name: str, cache_dir: str, **kwargs: Any) -> Bm42:
         return Bm42(
             model_name=model_name,
             cache_dir=cache_dir,
+            threads=1,
             **kwargs,
         )

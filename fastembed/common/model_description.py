@@ -21,6 +21,12 @@ class ModelSource:
 
 
 @dataclass(frozen=True)
+class CoreMLModel:
+    sources: ModelSource | None = None
+    model_file: str | None = None
+
+
+@dataclass(frozen=True)
 class BaseModelDescription:
     model: str
     sources: ModelSource
@@ -29,6 +35,7 @@ class BaseModelDescription:
     license: str
     size_in_GB: float
     additional_files: list[str] = field(default_factory=list)
+    coreml: CoreMLModel | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)

@@ -1,20 +1,21 @@
 import string
+from collections.abc import Iterable, Sequence
 from pathlib import Path
-from typing import Any, Iterable, Sequence, Type
+from typing import Any
 
 import numpy as np
 from tokenizers import Encoding, Tokenizer
 
-from fastembed.common.preprocessor_utils import load_tokenizer
-from fastembed.common.types import NumpyArray, Device
 from fastembed.common import OnnxProvider
+from fastembed.common.model_description import DenseModelDescription, ModelSource
 from fastembed.common.onnx_model import OnnxOutputContext
-from fastembed.common.utils import define_cache_dir, iter_batch
+from fastembed.common.preprocessor_utils import load_tokenizer
+from fastembed.common.types import Device, NumpyArray
+from fastembed.common.utils import define_cache_dir, iter_batch, normalize
 from fastembed.late_interaction.late_interaction_embedding_base import (
     LateInteractionTextEmbeddingBase,
 )
 from fastembed.text.onnx_text_model import OnnxTextModel, TextEmbeddingWorker
-from fastembed.common.model_description import DenseModelDescription, ModelSource
 
 supported_colbert_models: list[DenseModelDescription] = [
     DenseModelDescription(
@@ -69,13 +70,8 @@ class Colbert(LateInteractionTextEmbeddingBase, OnnxTextModel[NumpyArray]):
                     if token_id in self.skip_list or token_id == self.pad_token_id:
                         output.attention_mask[i, j] = 0
 
-            output.model_output *= np.expand_dims(output.attention_mask, 2)
-            norm = np.linalg.norm(output.model_output, ord=2, axis=2, keepdims=True)
-            norm_clamped = np.maximum(norm, 1e-12)
-            output.model_output /= norm_clamped
-
             for embedding, attention_mask in zip(output.model_output, output.attention_mask):
-                yield embedding[attention_mask == 1]
+                yield normalize(embedding[attention_mask == 1])
 
     def _preprocess_onnx_input(
         self, onnx_input: dict[str, NumpyArray], is_doc: bool = True, **kwargs: Any
@@ -95,6 +91,14 @@ class Colbert(LateInteractionTextEmbeddingBase, OnnxTextModel[NumpyArray]):
             if is_doc
             else self._tokenize_query(query=next(iter(documents)))
         )
+
+    def _batch_tokenizer(self, is_doc: bool = True, **kwargs: Any) -> Tokenizer | None:
+        # documents are encoded by the tokenizer alone, `_preprocess_onnx_input` adds the marker
+        own = (
+            type(self).tokenize is Colbert.tokenize
+            and type(self).onnx_embed is OnnxTextModel.onnx_embed
+        )
+        return self.tokenizer if is_doc and own else None
 
     def _tokenize_query(self, query: str) -> list[Encoding]:
         assert self.query_tokenizer is not None
@@ -185,6 +189,7 @@ class Colbert(LateInteractionTextEmbeddingBase, OnnxTextModel[NumpyArray]):
         self.providers = providers
         self.lazy_load = lazy_load
         self._extra_session_options = self._select_exposed_session_options(kwargs)
+        self._max_batch_tokens = self._select_max_batch_tokens(kwargs)
 
         # List of device ids, that can be used for data parallel processing in workers
         self.device_ids = device_ids
@@ -194,7 +199,7 @@ class Colbert(LateInteractionTextEmbeddingBase, OnnxTextModel[NumpyArray]):
         self.device_id: int | None = None
         if device_id is not None:
             self.device_id = device_id
-        elif self.device_ids is not None:
+        elif self.device_ids:
             self.device_id = self.device_ids[0]
 
         self.model_description = self._get_model_description(model_name)
@@ -232,7 +237,8 @@ class Colbert(LateInteractionTextEmbeddingBase, OnnxTextModel[NumpyArray]):
         """Load the document and the query tokenizers, and apply colbert's own configuration.
 
         Both tokenizers are always (re)loaded from disk here, so the truncation length is
-        derived from the on-disk value and never decremented twice.
+        derived from the on-disk value and never decremented twice. Both preserve the
+        truncation direction resolved by `load_tokenizer`.
         """
         tokenizer, special_token_to_id = load_tokenizer(model_dir=model_dir)
         query_tokenizer, _ = load_tokenizer(model_dir=model_dir)
@@ -247,8 +253,9 @@ class Colbert(LateInteractionTextEmbeddingBase, OnnxTextModel[NumpyArray]):
         }
         # ensure not to overflow after adding document-marker
         max_length = tokenizer.truncation["max_length"] - self.RESERVED_MARKER_TOKENS
-        tokenizer.enable_truncation(max_length=max_length)
-        query_tokenizer.enable_truncation(max_length=max_length)
+        truncation_direction = tokenizer.truncation["direction"]
+        tokenizer.enable_truncation(max_length=max_length, direction=truncation_direction)
+        query_tokenizer.enable_truncation(max_length=max_length, direction=truncation_direction)
         query_tokenizer.enable_padding(
             pad_token=self.MASK_TOKEN,
             pad_id=mask_token_id,
@@ -312,7 +319,7 @@ class Colbert(LateInteractionTextEmbeddingBase, OnnxTextModel[NumpyArray]):
             )
 
     @classmethod
-    def _get_worker_class(cls) -> Type[TextEmbeddingWorker[NumpyArray]]:
+    def _get_worker_class(cls) -> type[TextEmbeddingWorker[NumpyArray]]:
         return ColbertEmbeddingWorker
 
 

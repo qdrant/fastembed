@@ -1,13 +1,14 @@
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Any, Iterable, Type
+from typing import Any
 
 import numpy as np
 
 from fastembed.common.model_description import DenseModelDescription, ModelSource
 from fastembed.common.onnx_model import OnnxOutputContext
 from fastembed.common.types import NumpyArray
+from fastembed.common.utils import normalize
 from fastembed.late_interaction.colbert import Colbert, ColbertEmbeddingWorker
-
 
 supported_lateon_models: list[DenseModelDescription] = [
     DenseModelDescription(
@@ -49,7 +50,7 @@ class LateOn(Colbert):
     RESERVED_MARKER_TOKENS = 0
 
     @classmethod
-    def _get_worker_class(cls) -> Type[ColbertEmbeddingWorker]:
+    def _get_worker_class(cls) -> type[ColbertEmbeddingWorker]:
         return LateOnEmbeddingWorker
 
     @classmethod
@@ -79,9 +80,7 @@ class LateOn(Colbert):
 
         for embedding, keep_tokens in zip(output.model_output, keep):
             embedding = embedding[keep_tokens]
-            norm = np.linalg.norm(embedding, ord=2, axis=1, keepdims=True)
-            norm_clamped = np.maximum(norm, 1e-12)
-            yield embedding / norm_clamped
+            yield normalize(embedding)
 
 
 class MLateOn(LateOn):
@@ -90,7 +89,7 @@ class MLateOn(LateOn):
     MASK_TOKEN = "<mask>"
 
     @classmethod
-    def _get_worker_class(cls) -> Type[ColbertEmbeddingWorker]:
+    def _get_worker_class(cls) -> type[ColbertEmbeddingWorker]:
         return MLateOnEmbeddingWorker
 
     @classmethod

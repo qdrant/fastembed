@@ -1,15 +1,14 @@
 # This code is a modified copy of the `NLTKWordTokenizer` class from `NLTK` library.
 
 import re
+from typing import ClassVar
 
 
 class SimpleTokenizer:
     @staticmethod
     def tokenize(text: str) -> list[str]:
-        text = re.sub(r"[^\w]", " ", text.lower())
-        text = re.sub(r"\s+", " ", text)
-
-        return text.strip().split()
+        # the runs of word characters, as splitting after replacing every other character with a space
+        return re.findall(r"\w+", text.lower())
 
 
 class WordTokenizer:
@@ -18,17 +17,17 @@ class WordTokenizer:
     """
 
     # Starting quotes.
-    STARTING_QUOTES = [
-        (re.compile("([«“‘„]|[`]+)", re.U), r" \1 "),
+    STARTING_QUOTES: ClassVar[list[tuple[re.Pattern[str], str]]] = [
+        (re.compile("([«“‘„]|[`]+)", re.UNICODE), r" \1 "),
         (re.compile(r"^\""), r"``"),
         (re.compile(r"(``)"), r" \1 "),
         (re.compile(r"([ \(\[{<])(\"|\'{2})"), r"\1 `` "),
-        (re.compile(r"(?i)(\')(?!re|ve|ll|m|t|s|d|n)(\w)\b", re.U), r"\1 \2"),
+        (re.compile(r"(?i)(\')(?!re|ve|ll|m|t|s|d|n)(\w)\b", re.UNICODE), r"\1 \2"),
     ]
 
     # Ending quotes.
-    ENDING_QUOTES = [
-        (re.compile("([»”’])", re.U), r" \1 "),
+    ENDING_QUOTES: ClassVar[list[tuple[re.Pattern[str], str]]] = [
+        (re.compile("([»”’])", re.UNICODE), r" \1 "),
         (re.compile(r"''"), " '' "),
         (re.compile(r'"'), " '' "),
         (re.compile(r"([^' ])('[sS]|'[mM]|'[dD]|') "), r"\1 \2 "),
@@ -36,12 +35,12 @@ class WordTokenizer:
     ]
 
     # Punctuation.
-    PUNCTUATION = [
-        (re.compile(r'([^\.])(\.)([\]\)}>"\'' "»”’ " r"]*)\s*$", re.U), r"\1 \2 \3 "),
+    PUNCTUATION: ClassVar[list[tuple[re.Pattern[str], str]]] = [
+        (re.compile(r'([^\.])(\.)([\]\)}>"\'' "»”’ " r"]*)\s*$", re.UNICODE), r"\1 \2 \3 "),
         (re.compile(r"([:,])([^\d])"), r" \1 \2"),
         (re.compile(r"([:,])$"), r" \1 "),
         (
-            re.compile(r"\.{2,}", re.U),
+            re.compile(r"\.{2,}", re.UNICODE),
             r" \g<0> ",
         ),
         (re.compile(r"[;@#$%&]"), r" \g<0> "),
@@ -52,7 +51,7 @@ class WordTokenizer:
         (re.compile(r"[?!]"), r" \g<0> "),
         (re.compile(r"([^'])' "), r"\1 ' "),
         (
-            re.compile(r"[*]", re.U),
+            re.compile(r"[*]", re.UNICODE),
             r" \g<0> ",
         ),
     ]
@@ -62,7 +61,7 @@ class WordTokenizer:
     DOUBLE_DASHES = (re.compile(r"--"), r" -- ")
 
     # List of contractions adapted from Robert MacIntyre's tokenizer.
-    CONTRACTIONS2 = [
+    CONTRACTIONS2: ClassVar[list[re.Pattern[str]]] = [
         re.compile(pattern)
         for pattern in (
             r"(?i)\b(can)(?#X)(not)\b",
@@ -75,7 +74,7 @@ class WordTokenizer:
             r"(?i)\b(wan)(?#X)(na)(?=\s)",
         )
     ]
-    CONTRACTIONS3 = [
+    CONTRACTIONS3: ClassVar[list[re.Pattern[str]]] = [
         re.compile(pattern) for pattern in (r"(?i) ('t)(?#X)(is)\b", r"(?i) ('t)(?#X)(was)\b")
     ]
 

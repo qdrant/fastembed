@@ -1,9 +1,9 @@
-from typing import Iterable, Any
+from collections.abc import Iterable
+from typing import Any
 
 from fastembed.common.model_description import DenseModelDescription
-from fastembed.common.types import NumpyArray
 from fastembed.common.model_management import ModelManagement
-from fastembed.common.types import ImageInput
+from fastembed.common.types import ImageInput, NumpyArray
 
 
 class ImageEmbeddingBase(ModelManagement[DenseModelDescription]):
@@ -53,3 +53,6 @@ class ImageEmbeddingBase(ModelManagement[DenseModelDescription]):
     def embedding_size(self) -> int:
         """Returns embedding size for the current model"""
         raise NotImplementedError("Subclasses must implement this method")
+
+    def warmup(self) -> None:
+        """Prepares the model for its first batch, nothing to do by default."""

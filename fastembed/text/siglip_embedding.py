@@ -1,7 +1,7 @@
 from pathlib import Path
-from typing import Any, Type
+from typing import Any
 
-from fastembed.common.model_description import DenseModelDescription, ModelSource
+from fastembed.common.model_description import CoreMLModel, DenseModelDescription, ModelSource
 from fastembed.text.onnx_embedding import OnnxTextEmbedding, OnnxTextEmbeddingWorker
 
 supported_siglip_models: list[DenseModelDescription] = [
@@ -16,6 +16,7 @@ supported_siglip_models: list[DenseModelDescription] = [
         size_in_GB=1.13,
         sources=ModelSource(hf="onnx-community/siglip2-base-patch16-224-ONNX"),
         model_file="onnx/text_model.onnx",
+        coreml=CoreMLModel(),
     ),
 ]
 
@@ -32,10 +33,10 @@ class SiglipOnnxTextEmbedding(OnnxTextEmbedding):
     latter is the text embedding, so it must be selected explicitly.
     """
 
-    ONNX_OUTPUT_NAMES = ["pooler_output"]
+    ONNX_OUTPUT_NAMES = ["pooler_output"]  # noqa: RUF012
 
     @classmethod
-    def _get_worker_class(cls) -> Type[OnnxTextEmbeddingWorker]:
+    def _get_worker_class(cls) -> type[OnnxTextEmbeddingWorker]:
         return SiglipTextEmbeddingWorker
 
     @classmethod

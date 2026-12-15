@@ -1,3 +1,6 @@
+from collections.abc import Iterable
+from typing import Any
+
 import numpy as np
 
 from fastembed.common.types import NumpyArray
@@ -7,11 +10,11 @@ from fastembed.late_interaction.late_interaction_embedding_base import (
 from fastembed.late_interaction_multimodal.late_interaction_multimodal_embedding_base import (
     LateInteractionMultimodalEmbeddingBase,
 )
-
+from fastembed.postprocess import utils
 
 MultiVectorModel = LateInteractionTextEmbeddingBase | LateInteractionMultimodalEmbeddingBase
 MAX_HAMMING_DISTANCE = 65  # 64 bits + 1
-POPCOUNT_LUT = np.array([bin(x).count("1") for x in range(256)], dtype=np.uint8)
+POPCOUNT_LUT = np.array([x.bit_count() for x in range(256)], dtype=np.uint8)
 
 
 def hamming_distance_matrix(ids: np.ndarray) -> np.ndarray:
@@ -93,12 +96,39 @@ class Muvera:
     3. Applying random projections for dimensionality reduction
     4. Concatenating results from all projections
 
+    Late-interaction models whose token vectors all point in a similar direction (most models
+    newer than colbertv2.0) need `center`: the mean token vector of the corpus, see
+    `compute_center`. Without it, almost every token falls into the same few SimHash clusters and
+    candidates are close to random. Leave it unset for colbertv2.0: centering makes it worse.
+
+    Muvera does not hold a model: embed with the model yourself and pass the multi-vectors to
+    `process_document` and `process_query`. `from_multivector_model` only reads the model's
+    `embedding_size`. Queries must be encoded with the same settings as the documents, usually in
+    another process: `to_dict` exports them as a JSON-compatible dict to store with the documents,
+    and `from_dict` rebuilds the same encoder from it. The dict does not name the model, so store
+    the model name next to it.
+
+    Example:
+        >>> # indexing
+        >>> model = LateInteractionTextEmbedding("answerdotai/answerai-colbert-small-v1")
+        >>> documents = list(model.embed(texts))
+        >>> center = Muvera.compute_center(documents[:1000])
+        >>> muvera = Muvera.from_multivector_model(model, center=center)
+        >>> encoded_documents = [muvera.process_document(document) for document in documents]
+        >>> config = {"model": model.model_name, "muvera": muvera.to_dict()}
+        >>> # store config with the documents: Qdrant collection metadata, a JSON file, ...
+        >>> # querying, possibly in another process
+        >>> model = LateInteractionTextEmbedding(config["model"])
+        >>> muvera = Muvera.from_dict(config["muvera"])
+        >>> encoded_query = muvera.process_query(next(model.query_embed("a question")))
+
     Attributes:
         k_sim (int): Number of SimHash functions per projection
         dim (int): Input vector dimensionality
         dim_proj (int): Output dimensionality after random projection
         r_reps (int): Number of random projection repetitions
         random_seed (int): Random seed for consistent random matrix generation
+        center (NumpyArray | None): Vector subtracted from every token vector before encoding
         simhash_projections (List[SimHashProjection]): SimHash instances for clustering
         dim_reduction_projections (np.ndarray): Random projection matrices of shape (R_reps, d, d_proj)
     """
@@ -110,6 +140,7 @@ class Muvera:
         dim_proj: int = 16,
         r_reps: int = 20,
         random_seed: int = 42,
+        center: NumpyArray | None = None,
     ):
         """
         Initialize MUVERA algorithm with specified parameters.
@@ -124,9 +155,15 @@ class Muvera:
                                     Defaults to 20.
             random_seed (int, optional): Seed for random number generator to ensure
                                          reproducible results. Defaults to 42.
+            center (NumpyArray | None, optional): Vector of shape (dim,) subtracted from every
+                query and document token vector, usually the mean document token vector from
+                `compute_center`. Queries and documents must use the same center. All-zero
+                token vectors, such as padding, are skipped when it is set.
+                Defaults to None (no centering).
 
         Raises:
-            ValueError: If dim, dim_proj, or r_reps are not positive, or if dim_proj > dim
+            ValueError: If dim, dim_proj, or r_reps are not positive, if dim_proj > dim
+                        (cannot project to higher dimensionality), or if center has the wrong shape
         """
         if dim <= 0:
             raise ValueError(f"dim must be positive, got {dim}")
@@ -143,8 +180,11 @@ class Muvera:
         self.dim = dim
         self.dim_proj = dim_proj
         self.r_reps = r_reps
-        # Create r_reps independent SimHash projections for robustness
-        generator = np.random.default_rng(random_seed)
+        self.center = utils.validate_center(center, dim)
+        self.random_seed = random_seed
+        # Create r_reps independent SimHash projections for robustness. The bit generator is
+        # explicit, since default_rng may switch to another one in a future numpy
+        generator = np.random.Generator(np.random.PCG64(random_seed))
         self.simhash_projections = [
             SimHashProjection(k_sim=self.k_sim, dim=self.dim, random_generator=generator)
             for _ in range(r_reps)
@@ -158,21 +198,89 @@ class Muvera:
             axis=1
         )
 
+    def _random_matrices_fingerprint(self) -> str:
+        return utils.fingerprint(
+            *(simhash.simhash_vectors for simhash in self.simhash_projections),
+            self.dim_reduction_projections,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        """
+        Export the settings that queries and documents must share as a JSON-compatible dict.
+
+        Store it with the encoded documents and rebuild the encoder with `from_dict` wherever
+        queries are encoded. The fingerprint identifies the random matrices, since numpy does not
+        promise to generate the same numbers for a seed in its later versions.
+
+        Returns:
+            dict[str, Any]: The type, dim, k_sim, dim_proj, r_reps, random_seed, center (a list
+                of floats or None) and fingerprint
+        """
+        return {
+            "type": "muvera",
+            "dim": int(self.dim),
+            "k_sim": int(self.k_sim),
+            "dim_proj": int(self.dim_proj),
+            "r_reps": int(self.r_reps),
+            "random_seed": int(self.random_seed),
+            "center": None if self.center is None else self.center.tolist(),
+            "fingerprint": self._random_matrices_fingerprint(),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "Muvera":
+        """
+        Rebuild an encoder from the settings exported by `to_dict`.
+
+        No model is needed: the dict holds the dimensionality. The query side still loads the same
+        model to embed the queries.
+
+        Args:
+            data (dict[str, Any]): The dict returned by `to_dict`, possibly after a JSON round
+                trip
+
+        Returns:
+            Muvera: An encoder producing the same encodings as the exported one
+
+        Raises:
+            ValueError: If data is not a Muvera config, or the random matrices generated from its
+                seed differ from the exported ones
+        """
+        if data.get("type") != "muvera":
+            raise ValueError(f"Expected a Muvera config, got type {data.get('type')!r}")
+        muvera = cls(
+            dim=data["dim"],
+            k_sim=data["k_sim"],
+            dim_proj=data["dim_proj"],
+            r_reps=data["r_reps"],
+            random_seed=data["random_seed"],
+            center=data["center"],
+        )
+        if muvera._random_matrices_fingerprint() != data["fingerprint"]:
+            raise ValueError(
+                f"The random matrices generated from random_seed {data['random_seed']} do not "
+                "match the config's fingerprint: this numpy version generates other numbers for "
+                "the seed. Use the numpy version the documents were encoded with, or encode them "
+                "again."
+            )
+        return muvera
+
     @classmethod
     def from_multivector_model(
         cls,
         model: MultiVectorModel,
         k_sim: int = 5,
         dim_proj: int = 16,
-        r_reps: int = 20,  # noqa[naming]
+        r_reps: int = 20,
         random_seed: int = 42,
+        center: NumpyArray | None = None,
     ) -> "Muvera":
         """
         Create a Muvera instance from a multi-vector embedding model.
 
         This class method provides a convenient way to initialize a MUVERA
         that is compatible with a given multi-vector model by automatically extracting
-        the embedding dimensionality from the model.
+        the embedding dimensionality from the model. The model itself is not kept.
 
         Args:
             model (MultiVectorModel): A late interaction text or multimodal embedding model
@@ -187,13 +295,16 @@ class Muvera:
                                     Defaults to 20.
             random_seed (int, optional): Seed for random number generator to ensure
                                          reproducible results. Defaults to 42.
+            center (NumpyArray | None, optional): Vector subtracted from every token vector, see
+                                                  `compute_center`. Defaults to None.
 
         Returns:
             Muvera: A configured MUVERA instance ready to process embeddings from the given model.
 
         Raises:
-            ValueError: If the model dimension, dim_proj, or r_reps are not positive, or if
-                        dim_proj > model.embedding_size
+            ValueError: If the model dimension, dim_proj, or r_reps are not positive, if
+                        dim_proj > model.embedding_size (cannot project to higher dimensionality),
+                        or if center has the wrong shape
 
         Example:
             >>> from fastembed import LateInteractionTextEmbedding
@@ -206,6 +317,13 @@ class Muvera:
             >>> # Now use postprocessor with embeddings from the model
             >>> embeddings = np.array(list(model.embed(["sample text"])))
             >>> fde = muvera.process_document(embeddings[0])
+            >>> # Newer models need a center computed from documents of the searched corpus
+            >>> model = LateInteractionTextEmbedding("answerdotai/answerai-colbert-small-v1")
+            >>> documents = list(model.embed(["first document", "second document"]))
+            >>> muvera = Muvera.from_multivector_model(
+            ...     model=model,
+            ...     center=Muvera.compute_center(documents)
+            ... )
         """
         return cls(
             dim=model.embedding_size,
@@ -213,7 +331,28 @@ class Muvera:
             dim_proj=dim_proj,
             r_reps=r_reps,
             random_seed=random_seed,
+            center=center,
         )
+
+    @staticmethod
+    def compute_center(multivectors: Iterable[NumpyArray]) -> NumpyArray:
+        """
+        Compute the mean token vector of document multi-vectors, to pass as `center`.
+
+        Take the documents from the corpus that will be searched: a few hundred are enough, while a
+        center from another corpus loses part of the recall. All-zero rows, such as padding, are
+        skipped.
+
+        Args:
+            multivectors (Iterable[NumpyArray]): Document multi-vectors of shape (n_tokens, dim)
+
+        Returns:
+            NumpyArray: Mean token vector of shape (dim,)
+
+        Raises:
+            ValueError: If there are no token vectors
+        """
+        return utils.compute_center(multivectors)
 
     def _get_output_dimension(self) -> int:
         """
@@ -297,14 +436,20 @@ class Muvera:
 
         Raises:
             AssertionError: If input vectors don't have expected dimensionality
-            ValueError: If the input multivector is empty
+            ValueError: If the input multivector is empty, or has only zero vectors while a
+                        center is set
         """
-        assert (
-            vectors.shape[1] == self.dim
-        ), f"Expected vectors of shape (n, {self.dim}), got {vectors.shape}"
+        assert vectors.shape[1] == self.dim, (
+            f"Expected vectors of shape (n, {self.dim}), got {vectors.shape}"
+        )
 
+        if self.center is not None:
+            # skip zero token vectors (such as padding): centered, they would count as -center
+            vectors = vectors[vectors.any(axis=1)]
         if len(vectors) == 0:
             raise ValueError("Cannot encode an empty multivector")
+        if self.center is not None:
+            vectors = vectors - self.center
 
         # Store results from each random projection
         output_vectors = []
@@ -312,21 +457,21 @@ class Muvera:
         # num of space partitions in SimHash
         num_partitions = 2**self.k_sim
         cluster_center_ids = np.arange(num_partitions)
+        coordinates = np.arange(self.dim)
+        weights = vectors.ravel().astype(np.float64, copy=False)
 
         for projection_index, simhash in enumerate(self.simhash_projections):
-            # Initialize cluster centers and count vectors assigned to each cluster
-            cluster_centers = np.zeros((num_partitions, self.dim))
-            cluster_center_id_to_vectors: dict[int, list[int]] = {
-                cluster_center_id: [] for cluster_center_id in cluster_center_ids
-            }
             cluster_vector_counts = None
             empty_mask = None
 
-            # Assign each vector to its cluster and accumulate cluster centers
+            # Treat each (cluster, coordinate) pair as a bin in the flattened centers.
             vector_cluster_ids = simhash.get_cluster_ids(vectors)
-            for cluster_id, (vec_idx, vec) in zip(vector_cluster_ids, enumerate(vectors)):
-                cluster_centers[cluster_id] += vec
-                cluster_center_id_to_vectors[cluster_id].append(vec_idx)
+            offsets = vector_cluster_ids[:, None] * self.dim
+            cluster_centers = np.bincount(
+                (offsets + coordinates).ravel(),
+                weights=weights,
+                minlength=num_partitions * self.dim,
+            ).reshape(num_partitions, self.dim)
 
             if normalize_by_count or fill_empty_clusters:
                 cluster_vector_counts = np.bincount(vector_cluster_ids, minlength=num_partitions)
@@ -343,17 +488,10 @@ class Muvera:
                 assert empty_mask is not None
                 # Compare empty clusters only with occupied clusters. Both ID arrays
                 # are sorted, preserving the original argmin tie-breaking order.
-                occupied_ids = cluster_center_ids[~empty_mask]
+                occupied_ids, first_indices = np.unique(vector_cluster_ids, return_index=True)
                 empty_ids = cluster_center_ids[empty_mask]
                 hamming = self._cluster_id_popcounts[empty_ids[:, None] ^ occupied_ids[None, :]]
-                nearest_non_empty = occupied_ids[np.argmin(hamming, axis=1)]
-                fill_vectors = np.array(
-                    [
-                        vectors[cluster_center_id_to_vectors[cluster_id][0]]
-                        for cluster_id in nearest_non_empty
-                    ]
-                ).reshape(-1, self.dim)
-                cluster_centers[empty_mask] = fill_vectors
+                cluster_centers[empty_mask] = vectors[first_indices[np.argmin(hamming, axis=1)]]
 
             # Apply random projection for dimensionality reduction if needed
             if self.dim_proj < self.dim:
