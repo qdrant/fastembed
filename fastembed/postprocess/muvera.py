@@ -375,7 +375,7 @@ class Muvera:
             NumpyArray: Fixed dimensional encodings of shape (r_reps * b * dim_proj,)
 
         Raises:
-            ValueError: If the document multivector is empty
+            ValueError: If the document multivector is empty or contains non-finite values
         """
         return self.process(vectors, fill_empty_clusters=True, normalize_by_count=True)
 
@@ -393,7 +393,7 @@ class Muvera:
             NumpyArray: Fixed dimensional encoding of shape (r_reps * b * dim_proj,)
 
         Raises:
-            ValueError: If the query multivector is empty
+            ValueError: If the query multivector is empty or contains non-finite values
         """
         return self.process(vectors, fill_empty_clusters=False, normalize_by_count=False)
 
@@ -429,8 +429,8 @@ class Muvera:
 
         Raises:
             AssertionError: If input vectors don't have expected dimensionality
-            ValueError: If the input multivector is empty, or has only zero vectors while a
-                        center is set
+            ValueError: If the input is empty, contains non-finite values or has only zero
+                        vectors while a center is set
         """
         assert vectors.shape[1] == self.dim, (
             f"Expected vectors of shape (n, {self.dim}), got {vectors.shape}"
@@ -443,6 +443,8 @@ class Muvera:
             raise ValueError("Cannot encode an empty multivector")
         if self.center is not None:
             vectors = vectors - self.center
+        if not np.isfinite(vectors).all():
+            raise ValueError("Token vectors must contain only finite values")
 
         # Store results from each random projection
         output_vectors = []
