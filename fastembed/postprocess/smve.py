@@ -370,7 +370,7 @@ class SMVE:
             SparseEmbedding: Sparse vector with indices in [0, width)
 
         Raises:
-            ValueError: If the multi-vector is empty or has the wrong dimensionality
+            ValueError: If the multi-vector is empty, has the wrong shape or is not finite
         """
         return self.process(vectors, average_by_count=True)
 
@@ -387,7 +387,7 @@ class SMVE:
             SparseEmbedding: Sparse vector with indices in [0, width)
 
         Raises:
-            ValueError: If the multi-vector is empty or has the wrong dimensionality
+            ValueError: If the multi-vector is empty, has the wrong shape or is not finite
         """
         return self.process(vectors, average_by_count=False)
 
@@ -405,7 +405,7 @@ class SMVE:
             SparseEmbedding: Sparse vector with sorted indices in [0, width)
 
         Raises:
-            ValueError: If the multi-vector is empty or has the wrong dimensionality
+            ValueError: If the multi-vector is empty, has the wrong shape or is not finite
         """
         vectors = np.asarray(vectors, dtype=np.float32)
         if vectors.ndim != 2 or vectors.shape[1] != self.dim:
@@ -416,6 +416,8 @@ class SMVE:
         vectors = vectors[vectors.any(axis=1)]
         if self.center is not None:
             vectors = vectors - self.center
+        if not np.isfinite(vectors).all():
+            raise ValueError("Token vectors must contain only finite values")
 
         sums = np.zeros(self.width, dtype=np.float64)
         counts = np.zeros(self.width, dtype=np.int64)
