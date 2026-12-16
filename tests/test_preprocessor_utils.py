@@ -7,7 +7,7 @@ from typing import Any
 
 import numpy as np
 import pytest
-from tokenizers import Tokenizer
+from tokenizers import AddedToken, Tokenizer, models, pre_tokenizers
 
 from fastembed.common.preprocessor_utils import load_tokenizer
 from fastembed.text.text_embedding import TextEmbedding
@@ -379,3 +379,29 @@ def test_list_valued_map_entries_are_registered(make_model_dir, additional) -> N
     _, specials = load_tokenizer(model_dir)
 
     assert "<|list_str|>" in specials
+
+
+def test_map_entries_named_by_string_keep_their_flags(tmp_path: Path) -> None:
+    """A plain string in the map names a token of tokenizer.json, whose flags stay.
+
+    PyLate exports, e.g. lightonai/LateOn, write `"pad_token": "[MASK]"` while tokenizer.json
+    gives [MASK] lstrip=True, as transformers keeps it.
+    """
+    tokenizer = Tokenizer(models.WordLevel({"[PAD]": 0, "[UNK]": 1, "a": 2}, unk_token="[UNK]"))
+    tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
+    tokenizer.add_special_tokens(["[PAD]", "[UNK]", AddedToken("[MASK]", lstrip=True)])
+    tokenizer.save(str(tmp_path / "tokenizer.json"))
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps({"model_max_length": 8, "pad_token": "[MASK]"})
+    )
+    (tmp_path / "special_tokens_map.json").write_text(
+        json.dumps({"unk_token": "[UNK]", "pad_token": "[MASK]"})
+    )
+
+    loaded, specials = load_tokenizer(tmp_path)
+
+    mask = next(t for t in loaded.get_added_tokens_decoder().values() if t.content == "[MASK]")
+    assert mask.lstrip and mask.special
+    # with lstrip the token takes the space before it, as in tokenizer.json
+    assert loaded.encode("a [MASK]").offsets == tokenizer.encode("a [MASK]").offsets
+    assert loaded.padding["pad_id"] == specials["[MASK]"]
