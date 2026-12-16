@@ -140,3 +140,8 @@ class ImageEmbedding(ImageEmbeddingBase):
             List of embeddings, one per document
         """
         yield from self.model.embed(images, batch_size, parallel, **kwargs)
+
+    def warmup(self) -> None:
+        """Loads the model and, for CoreML, compiles it the first time. Without
+        `lazy_load=True`, the constructor already does."""
+        self.model.warmup()

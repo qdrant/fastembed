@@ -22,7 +22,6 @@ supported_pooled_models: list[DenseModelDescription] = [
         size_in_GB=0.52,
         sources=ModelSource(hf="nomic-ai/nomic-embed-text-v1.5"),
         model_file="onnx/model.onnx",
-        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="nomic-ai/nomic-embed-text-v1.5-Q",
@@ -47,7 +46,6 @@ supported_pooled_models: list[DenseModelDescription] = [
         size_in_GB=0.52,
         sources=ModelSource(hf="nomic-ai/nomic-embed-text-v1"),
         model_file="onnx/model.onnx",
-        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",

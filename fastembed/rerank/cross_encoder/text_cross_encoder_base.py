@@ -1,4 +1,4 @@
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import Any
 
 from fastembed.common.model_description import BaseModelDescription
@@ -62,3 +62,6 @@ class TextCrossEncoderBase(ModelManagement[BaseModelDescription]):
     def token_count(self, pairs: Iterable[tuple[str, str]], **kwargs: Any) -> int:
         """Returns the number of tokens in the pairs."""
         raise NotImplementedError("This method should be overridden by subclasses")
+
+    def warmup(self, lengths: Sequence[int] | None = None) -> None:
+        """Prepares the model for its first batch, nothing to do by default."""

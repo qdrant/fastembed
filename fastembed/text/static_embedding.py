@@ -1,5 +1,6 @@
 import itertools
 import json
+import sys
 import warnings
 from collections.abc import Iterable
 from multiprocessing import get_all_start_methods
@@ -101,6 +102,10 @@ def load_static_tokenizer(model_dir: Path) -> tuple[Tokenizer, int | None]:
     return tokenizer, unk_token_id
 
 
+# off macOS numpy's BLAS is OpenBLAS, whose threads keep spinning and slow the next tokenization
+POOL_WITH_BLAS = sys.platform == "darwin"
+
+
 class StaticTextEmbedding(TextEmbeddingBase):
     """Static (model2vec) embeddings: the mean of the token vectors, computed with numpy.
 
@@ -112,6 +117,9 @@ class StaticTextEmbedding(TextEmbeddingBase):
     # the temporary memory of pooling to about 60 MiB, however long, diverse or many the documents
     # are.
     POOLING_CELLS = 4_000_000
+
+    # without BLAS, texts averaging this many tokens sum each distinct token once, times its count
+    GROUP_REPEATS_FROM_TOKENS = 128
 
     # How tokens are pooled. The defaults are model2vec's: no special tokens, [UNK] left out of
     # the mean, and a token seen c times in a text (its term frequency) weighs c. With
@@ -254,6 +262,7 @@ class StaticTextEmbedding(TextEmbeddingBase):
         np.add.reduceat or a loop over the documents. Documents whose count matrix would exceed
         POOLING_CELLS are halved until it fits, which bounds the temporary memory. A single
         document skips the count matrix.
+        Without POOL_WITH_BLAS, `_sum_rows_per_document` sums them without BLAS.
         """
         assert self.embeddings is not None
         if not ids.size:
@@ -269,12 +278,14 @@ class StaticTextEmbedding(TextEmbeddingBase):
                 scales = np.sqrt(term_frequency, dtype=np.float32)
                 if self.weights is not None:  # rows are token ids: no sqrt model has a `mapping`
                     scales *= self.weights[distinct_rows]
-                return (scales @ self.embeddings[distinct_rows])[None]
+                return np.einsum("i,ij->j", scales, self.embeddings[distinct_rows])[None]
             vectors = self.embeddings[rows]
             if self.weights is not None:
                 # float32, as in the count matrix: float16 products round, underflow and overflow.
                 vectors = np.multiply(vectors, self.weights[ids, None], dtype=np.float32)
             return vectors.sum(axis=0, keepdims=True, dtype=np.float32)
+        if not POOL_WITH_BLAS:
+            return self._sum_rows_per_document(ids, rows, lengths)
         distinct_rows, row_index = np.unique(rows, return_inverse=True)
         if len(lengths) > 1 and len(lengths) * len(distinct_rows) > self.POOLING_CELLS:
             half = len(lengths) // 2
@@ -300,6 +311,46 @@ class StaticTextEmbedding(TextEmbeddingBase):
             if self.weights is not None:  # rows are token ids: no sqrt model has a `mapping`
                 counts *= self.weights[distinct_rows]
         return counts @ self.embeddings[distinct_rows]
+
+    def _sum_rows_per_document(
+        self, ids: NDArray[np.int64], rows: NDArray[Any], lengths: NDArray[np.int64]
+    ) -> NumpyArray:
+        """`_sum_rows` without BLAS, one document at a time."""
+        assert self.embeddings is not None
+        embeddings = self.embeddings
+        sums = np.zeros((len(lengths), embeddings.shape[1]), dtype=np.float32)
+        # weights are per token id, and a `mapping` may share rows between ids
+        group = self.weights is None and len(ids) >= self.GROUP_REPEATS_FROM_TOKENS * len(lengths)
+        if self.SQRT_TERM_FREQUENCY or group:
+            vocabulary = embeddings.shape[0]
+            doc_index = np.repeat(np.arange(len(lengths), dtype=np.int64), lengths)
+            pairs, counts = np.unique(doc_index * vocabulary + rows, return_counts=True)
+            rows = pairs % vocabulary
+            lengths = np.bincount(pairs // vocabulary, minlength=len(lengths))
+            if not self.SQRT_TERM_FREQUENCY:
+                scales: NumpyArray | None = counts.astype(np.float32)
+            else:
+                scales = np.sqrt(counts, dtype=np.float32)
+                if self.weights is not None:
+                    scales *= self.weights[rows]
+        else:
+            scales = None if self.weights is None else self.weights[ids]
+        start = 0
+        for i, end in enumerate(np.cumsum(lengths).tolist()):
+            vectors = embeddings.take(rows[start:end], axis=0)
+            if scales is None:
+                vectors.sum(axis=0, dtype=np.float32, out=sums[i])
+            else:
+                np.einsum(
+                    "i,ij->j",
+                    scales[start:end],
+                    vectors,
+                    dtype=np.float32,
+                    casting="same_kind",
+                    out=sums[i],
+                )
+            start = end
+        return sums
 
     def embed(
         self,

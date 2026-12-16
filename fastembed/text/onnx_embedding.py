@@ -215,7 +215,9 @@ supported_onnx_models: list[DenseModelDescription] = [
 ]
 
 
-class OnnxTextEmbedding(CoreMLMixin, TextEmbeddingBase, OnnxTextModel[NumpyArray]):
+class OnnxTextEmbedding(
+    CoreMLMixin[NumpyArray, DenseModelDescription], TextEmbeddingBase, OnnxTextModel[NumpyArray]
+):
     """Implementation of the Flag Embedding model."""
 
     @classmethod
