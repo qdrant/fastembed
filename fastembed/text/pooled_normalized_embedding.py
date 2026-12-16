@@ -55,7 +55,7 @@ supported_pooled_normalized_models: list[DenseModelDescription] = [
         model="jinaai/jina-embeddings-v2-base-de",
         dim=768,
         description=(
-            "Text embeddings, Unimodal (text), Multilingual (German, English), 8192 input tokens truncation, "
+            "Text embeddings, Unimodal (text), Multilingual (German, English), 512 input tokens truncation, "
             "Prefixes for queries/documents: not necessary, 2024 year."
         ),
         license="apache-2.0",
@@ -82,7 +82,7 @@ supported_pooled_normalized_models: list[DenseModelDescription] = [
         dim=768,
         description=(
             "Text embeddings, Unimodal (text), supports mixed Chinese-English input text, "
-            "8192 input tokens truncation, Prefixes for queries/documents: not necessary, 2024 year."
+            "512 input tokens truncation, Prefixes for queries/documents: not necessary, 2024 year."
         ),
         license="apache-2.0",
         size_in_GB=0.64,
@@ -95,7 +95,7 @@ supported_pooled_normalized_models: list[DenseModelDescription] = [
         dim=768,
         description=(
             "Text embeddings, Unimodal (text), supports mixed Spanish-English input text, "
-            "8192 input tokens truncation, Prefixes for queries/documents: not necessary, 2024 year."
+            "512 input tokens truncation, Prefixes for queries/documents: not necessary, 2024 year."
         ),
         license="apache-2.0",
         size_in_GB=0.64,

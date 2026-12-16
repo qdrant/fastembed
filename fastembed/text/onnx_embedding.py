@@ -166,7 +166,7 @@ supported_onnx_models: list[DenseModelDescription] = [
         model="snowflake/snowflake-arctic-embed-m-long",
         dim=768,
         description=(
-            "Text embeddings, Unimodal (text), English, 2048 input tokens truncation, "
+            "Text embeddings, Unimodal (text), English, 512 input tokens truncation, "
             "Prefixes for queries/documents: necessary, 2024 year."
         ),
         license="apache-2.0",
