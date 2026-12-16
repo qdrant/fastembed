@@ -33,6 +33,21 @@ def iter_special_tokens(tokens_map: dict[str, Any]) -> Iterator[str | dict[str, 
             yield value
 
 
+def _registered_token(tokenizer: Tokenizer, content: str) -> AddedToken | None:
+    """The tokenizer's added token `content` as a special token with its flags, None if absent."""
+    for token in tokenizer.get_added_tokens_decoder().values():
+        if token.content == content:
+            return AddedToken(
+                content,
+                single_word=token.single_word,
+                lstrip=token.lstrip,
+                rstrip=token.rstrip,
+                normalized=token.normalized,
+                special=True,
+            )
+    return None
+
+
 def _valid_context(value: Any) -> int | None:
     """Return `value` if it can be used as a truncation limit, `None` otherwise.
 
@@ -108,7 +123,9 @@ def load_tokenizer(model_dir: Path) -> tuple[Tokenizer, dict[str, int]]:
     # tokenizer.json does not carry, and it only gets an id once it is added.
     for token in iter_special_tokens(tokens_map):
         if isinstance(token, str):
-            tokenizer.add_special_tokens([token])
+            # A plain string only names the token. Adding it as a string would reset the flags
+            # tokenizer.json gives it, e.g. the lstrip of PyLate's "[MASK]" pad token.
+            tokenizer.add_special_tokens([_registered_token(tokenizer, token) or token])
         elif isinstance(token, dict):
             tokenizer.add_special_tokens([AddedToken(**token)])
 
