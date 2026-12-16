@@ -117,6 +117,34 @@ def test_offline_probe_accepts_intact_windows_written_cache(
     warning.assert_not_called()
 
 
+def test_online_check_rejects_a_truncated_file_whose_metadata_matches_the_hub(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The metadata agrees with the hub, but the cached file was cut short. Comparing
+    # metadata with the hub alone would vouch for it and skip the post-download check.
+    cache = tmp_path / "cache"
+    snapshot = _seed_cache(cache, files={POSIX_KEY: b"x" * 10}, metadata={})
+    (snapshot / ModelManagement.METADATA_FILE).write_text(
+        json.dumps({WINDOWS_KEY: {"size": 999_999, "blob_id": "modelblob"}})
+    )
+    hub_file = RepoFile(path="onnx/model.onnx", size=999_999, oid="modelblob")
+    monkeypatch.setattr(model_management, "list_repo_tree", lambda *a, **kw: [hub_file])
+    monkeypatch.setattr(
+        model_management, "model_info", lambda *a, **kw: SimpleNamespace(sha=REVISION)
+    )
+    # the hub's cache check is existence-only, so it hands back the truncated file
+    monkeypatch.setattr(
+        model_management,
+        "snapshot_download",
+        lambda **kwargs: str(snapshot / "snapshots" / REVISION),
+    )
+
+    with pytest.raises(ValueError, match="corrupted"):
+        ModelManagement.download_files_from_huggingface(
+            "qdrant/fake-onnx", cache_dir=str(cache), extra_patterns=["onnx/model.onnx"]
+        )
+
+
 def test_offline_probe_tolerates_auxiliary_file_drift(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

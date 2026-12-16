@@ -253,7 +253,9 @@ class ModelManagement(Generic[T]):
                 for rel_path, meta in stored_metadata.items():
                     file_path = model_dir / _metadata_path(rel_path)
 
-                    if not file_path.exists():
+                    # a file cut short on disk fails both checks: metadata that still
+                    # matches the hub says nothing about the bytes actually cached
+                    if not file_path.exists() or file_path.stat().st_size != meta["size"]:
                         return False
 
                     if repo_files:  # online verification
@@ -264,10 +266,6 @@ class ModelManagement(Generic[T]):
                             or file_info.size != meta["size"]
                             or file_info.blob_id != meta["blob_id"]
                         ):
-                            return False
-
-                    else:  # offline verification
-                        if file_path.stat().st_size != meta["size"]:
                             return False
                 return True
             except (OSError, KeyError) as e:
