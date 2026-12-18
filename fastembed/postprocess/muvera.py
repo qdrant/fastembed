@@ -167,8 +167,8 @@ class Muvera:
         """
         if dim < 1:
             raise ValueError(f"dim must be >= 1, got {dim}")
-        if k_sim < 1:
-            raise ValueError(f"k_sim must be >= 1, got {k_sim}")
+        if k_sim < 0:
+            raise ValueError(f"k_sim must be >= 0, got {k_sim}")
         if dim_proj < 1:
             raise ValueError(f"dim_proj must be >= 1, got {dim_proj}")
         if r_reps < 1:

@@ -198,8 +198,7 @@ def test_smve_dict_round_trip():
     [
         ({"dim": 0, "k_sim": 2, "dim_proj": 0, "r_reps": 1}, "dim must be >= 1"),
         ({"dim": -1, "k_sim": 2, "dim_proj": 1, "r_reps": 1}, "dim must be >= 1"),
-        ({"dim": 4, "k_sim": 0, "dim_proj": 2, "r_reps": 1}, "k_sim must be >= 1"),
-        ({"dim": 4, "k_sim": -1, "dim_proj": 2, "r_reps": 1}, "k_sim must be >= 1"),
+        ({"dim": 4, "k_sim": -1, "dim_proj": 2, "r_reps": 1}, "k_sim must be >= 0"),
         ({"dim": 4, "k_sim": 2, "dim_proj": 0, "r_reps": 1}, "dim_proj must be >= 1"),
         ({"dim": 4, "k_sim": 2, "dim_proj": -1, "r_reps": 1}, "dim_proj must be >= 1"),
         ({"dim": 4, "k_sim": 2, "dim_proj": 2, "r_reps": 0}, "r_reps must be >= 1"),
@@ -215,3 +214,21 @@ def test_muvera_rejects_non_positive_params(kwargs, match):
 def test_smve_rejects_non_positive_dim(dim):
     with pytest.raises(ValueError, match="dim must be >= 1"):
         SMVE(dim=dim, width=8, k=2)
+
+
+def test_muvera_k_sim_zero_round_trip():
+    rng = np.random.default_rng(0)
+    vectors = rng.standard_normal((10, 8)).astype(np.float32)
+
+    muvera = Muvera(dim=8, k_sim=0, dim_proj=4, r_reps=2, random_seed=7)
+    config = json.loads(json.dumps(muvera.to_dict()))
+    assert config["k_sim"] == 0
+
+    restored = Muvera.from_dict(config)
+    assert restored.to_dict() == config
+    doc = restored.process_document(vectors)
+    query = restored.process_query(vectors)
+    assert doc.size > 0 and np.all(np.isfinite(doc))
+    assert query.size > 0 and np.all(np.isfinite(query))
+    np.testing.assert_array_equal(doc, muvera.process_document(vectors))
+    np.testing.assert_array_equal(query, muvera.process_query(vectors))
