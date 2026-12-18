@@ -165,6 +165,14 @@ class Muvera:
             ValueError: If dim_proj > dim (cannot project to higher dimensionality) or center
                         has the wrong shape
         """
+        if dim < 1:
+            raise ValueError(f"dim must be >= 1, got {dim}")
+        if k_sim < 1:
+            raise ValueError(f"k_sim must be >= 1, got {k_sim}")
+        if dim_proj < 1:
+            raise ValueError(f"dim_proj must be >= 1, got {dim_proj}")
+        if r_reps < 1:
+            raise ValueError(f"r_reps must be >= 1, got {r_reps}")
         if dim_proj > dim:
             raise ValueError(
                 f"Cannot project to a higher dimensionality (dim_proj={dim_proj} > dim={dim})"

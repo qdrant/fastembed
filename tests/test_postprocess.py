@@ -191,3 +191,27 @@ def test_smve_dict_round_trip():
 
         with pytest.raises(ValueError, match="fingerprint"):
             SMVE.from_dict({**config, "fingerprint": "0" * 16})
+
+
+@pytest.mark.parametrize(
+    "kwargs,match",
+    [
+        ({"dim": 0, "k_sim": 2, "dim_proj": 0, "r_reps": 1}, "dim must be >= 1"),
+        ({"dim": -1, "k_sim": 2, "dim_proj": 1, "r_reps": 1}, "dim must be >= 1"),
+        ({"dim": 4, "k_sim": 0, "dim_proj": 2, "r_reps": 1}, "k_sim must be >= 1"),
+        ({"dim": 4, "k_sim": -1, "dim_proj": 2, "r_reps": 1}, "k_sim must be >= 1"),
+        ({"dim": 4, "k_sim": 2, "dim_proj": 0, "r_reps": 1}, "dim_proj must be >= 1"),
+        ({"dim": 4, "k_sim": 2, "dim_proj": -1, "r_reps": 1}, "dim_proj must be >= 1"),
+        ({"dim": 4, "k_sim": 2, "dim_proj": 2, "r_reps": 0}, "r_reps must be >= 1"),
+        ({"dim": 4, "k_sim": 2, "dim_proj": 2, "r_reps": -1}, "r_reps must be >= 1"),
+    ],
+)
+def test_muvera_rejects_non_positive_params(kwargs, match):
+    with pytest.raises(ValueError, match=match):
+        Muvera(**kwargs)
+
+
+@pytest.mark.parametrize("dim", [0, -1])
+def test_smve_rejects_non_positive_dim(dim):
+    with pytest.raises(ValueError, match="dim must be >= 1"):
+        SMVE(dim=dim, width=8, k=2)
