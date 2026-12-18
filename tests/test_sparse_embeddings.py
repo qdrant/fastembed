@@ -408,6 +408,7 @@ def test_custom_and_disabled_stemmer_are_mutually_exclusive() -> None:
         ({"b": float("nan")}, "b must be finite and between 0 and 1"),
         ({"token_max_length": 0}, "token_max_length must be at least 1"),
         ({"token_max_length": -5}, "token_max_length must be at least 1"),
+        ({"token_max_length": float("nan")}, "token_max_length must be at least 1"),
     ],
 )
 def test_bm25_rejects_out_of_range_parameters(kwargs: dict, match: str) -> None:
