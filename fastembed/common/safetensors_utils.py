@@ -33,11 +33,21 @@ def load_safetensors(path: str | Path, mmap: bool = False) -> dict[str, NumpyArr
             read into memory, which avoids page faults and keeps no file open.
     """
     path = Path(path)
+    file_size = path.stat().st_size
     with open(path, "rb") as f:
         header_size = int.from_bytes(f.read(8), "little")
+        # A truncated file can declare a header longer than what is on disk. Reading it
+        # anyway parses whatever prefix happens to be there, which for a header cut
+        # right after a complete JSON object silently yields no tensors at all.
+        if file_size < 8 + header_size:
+            raise ValueError(
+                f"Truncated safetensors file {path}: header is {header_size} bytes, "
+                f"but the file is only {file_size} bytes"
+            )
         header = json.loads(f.read(header_size))
     header.pop("__metadata__", None)
     data_start = 8 + header_size
+    data_size = file_size - data_start
 
     tensors: dict[str, NumpyArray] = {}
     for name, info in header.items():
@@ -52,6 +62,11 @@ def load_safetensors(path: str | Path, mmap: bool = False) -> dict[str, NumpyArr
             raise ValueError(
                 f"Invalid safetensors data offsets [{start}, {end}] for {name} in {path}: "
                 f"expected {expected_size} bytes for shape {list(shape)}"
+            )
+        if end > data_size:
+            raise ValueError(
+                f"Truncated safetensors file {path}: {name} ends at byte {data_start + end}, "
+                f"but the file is only {file_size} bytes"
             )
         if end == start:
             tensors[name] = np.empty(
