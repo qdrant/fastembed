@@ -9,7 +9,6 @@ repo-relative path, not the bare filename.
 """
 
 import json
-import logging
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -17,6 +16,7 @@ from unittest.mock import Mock, call
 
 import pytest
 from huggingface_hub.hf_api import RepoFile
+from loguru import logger
 
 from fastembed.common import model_management
 from fastembed.common.model_description import BaseModelDescription, ModelSource
@@ -97,9 +97,7 @@ def test_offline_probe_tolerates_auxiliary_file_drift(
     assert result == str(snapshot)
 
 
-def test_offline_miss_raises_without_error_logs(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_offline_miss_raises_without_error_logs(tmp_path: Path) -> None:
     """A cache-only miss is the caller's expected answer: no ERROR logs, and an error that names the cache."""
     cache = tmp_path / "cache"
     model = SimpleNamespace(
@@ -109,15 +107,18 @@ def test_offline_miss_raises_without_error_logs(
         sources=SimpleNamespace(hf="qdrant/fake-onnx", url=None, deprecated_tar_struct=False),
     )
 
-    with (
-        caplog.at_level(logging.ERROR, logger="fastembed.common.model_management"),
-        pytest.raises(ValueError) as error,
-    ):
-        ModelManagement.download_model(model, cache_dir=str(cache), local_files_only=True)
+    # model_management logs through loguru, so capture that logger rather than the stdlib one
+    errors = []
+    sink = logger.add(lambda message: errors.append(str(message)), level="ERROR")
+    try:
+        with pytest.raises(ValueError) as error:
+            ModelManagement.download_model(model, cache_dir=str(cache), local_files_only=True)
+    finally:
+        logger.remove(sink)
 
     assert str(cache) in str(error.value)
     assert "local_files_only" in str(error.value)
-    assert not [record for record in caplog.records if record.levelno >= logging.ERROR]
+    assert not errors
 
 
 def test_online_download_ignores_older_cached_snapshot(
