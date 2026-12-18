@@ -26,6 +26,15 @@ from fastembed.sparse.sparse_embedding_base import (
 from fastembed.sparse.utils.tokenizer import SimpleTokenizer
 
 
+def _is_finite(value: float) -> bool:
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        # Huge ints overflow float conversion in math.isfinite; they are
+        # finite, so let the caller's range check decide.
+        return True
+
+
 class Stemmer(Protocol):
     """Protocol for custom stemmers pluggable into Bm25.
 
@@ -140,9 +149,9 @@ class Bm25(SparseTextEmbeddingBase):
     ):
         super().__init__(model_name, cache_dir, **kwargs)
 
-        if isinstance(k, bool) or not math.isfinite(k) or k < 0:
+        if isinstance(k, bool) or not _is_finite(k) or k < 0:
             raise ValueError(f"k must be finite and non-negative, got {k!r}")
-        if isinstance(b, bool) or not math.isfinite(b) or not 0 <= b <= 1:
+        if isinstance(b, bool) or not _is_finite(b) or not 0 <= b <= 1:
             raise ValueError(f"b must be finite and between 0 and 1, got {b!r}")
         if isinstance(token_max_length, bool) or not token_max_length >= 1:
             raise ValueError(f"token_max_length must be at least 1, got {token_max_length!r}")
