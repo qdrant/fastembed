@@ -211,6 +211,8 @@ class SMVE:
         Raises:
             ValueError: If k is not in [1, width] or center has the wrong shape
         """
+        if dim < 1:
+            raise ValueError(f"dim must be >= 1, got {dim}")
         if not 1 <= k <= width:
             raise ValueError(f"k must be between 1 and width ({width}), got {k}")
 
