@@ -558,9 +558,7 @@ class ModelManagement(Generic[T]):
             return model_dir
 
         if local_files_only:
-            logger.error(
-                f"Could not find the model tar.gz file at {model_dir} and local_files_only=True."
-            )
+            # A cache-only lookup that misses is the answer the caller asked for, not an error
             raise ValueError(
                 f"Could not find the model tar.gz file at {model_dir} and local_files_only=True."
             )
@@ -767,8 +765,11 @@ class ModelManagement(Generic[T]):
                     )
 
             if local_files_only:
-                logger.error("Could not find model in cache_dir")
-                break
+                # Nothing is downloaded in a cache-only lookup, so a miss ends it here
+                raise ValueError(
+                    f"Could not find {model.model} in {cache_dir}. Load the model once without "
+                    "`local_files_only=True` to download it."
+                ) from None
             elif retries > 0:
                 logger.error(
                     f"Could not download model from either source, sleeping for {sleep} seconds, {retries} retries left."
