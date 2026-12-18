@@ -177,3 +177,13 @@ def test_open_image_rectangular_resize_respects_exif_orientation(
         expected = rotated_size if orientation in (5, 6, 7, 8) else unrotated_size
         assert image.size == expected
         assert np.asarray(processor([image])).shape == (1, 3, *size)
+
+
+def test_resize_longest_edge_narrow_image_stays_even():
+    from fastembed.image.transform.functional import resize_longest_edge
+
+    tall_narrow = Image.new("RGB", (1, 1000))
+    assert resize_longest_edge(tall_narrow, max_size=100).size == (2, 100)
+
+    wide_thin = Image.new("RGB", (1000, 1))
+    assert resize_longest_edge(wide_thin, max_size=100).size == (100, 2)
