@@ -767,8 +767,8 @@ class ModelManagement(Generic[T]):
             if local_files_only:
                 # Nothing is downloaded in a cache-only lookup, so a miss ends it here
                 raise ValueError(
-                    f"Could not find {model.model} in {cache_dir}. Load the model once without "
-                    "`local_files_only=True` to download it."
+                    f"Could not find {model.model} in {cache_dir}. Load the model once with "
+                    "`local_files_only=False` and `HF_HUB_OFFLINE` unset to download it."
                 ) from None
             elif retries > 0:
                 logger.error(
