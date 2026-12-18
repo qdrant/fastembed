@@ -170,6 +170,29 @@ def test_load_safetensors_unsupported_dtype(tmp_path) -> None:
         load_safetensors(path)
 
 
+@pytest.mark.parametrize("mmap", [True, False])
+def test_load_safetensors_truncated(tmp_path, mmap: bool) -> None:
+    path = tmp_path / "model.safetensors"
+    values = np.arange(4, dtype=np.float32)
+    _write_safetensors(path, {"x": ("F32", [4], values.astype("<f4").tobytes())})
+    # keep the header and one of the four values, as an interrupted download would
+    with open(path, "r+b") as f:
+        f.truncate(f.seek(0, 2) - 12)
+    with pytest.raises(ValueError, match="Truncated safetensors file"):
+        load_safetensors(path, mmap=mmap)
+
+
+def test_load_safetensors_truncated_header(tmp_path) -> None:
+    path = tmp_path / "model.safetensors"
+    # the declared header runs past the end of the file, and the bytes that are
+    # there happen to be a complete JSON object, so this used to return no tensors
+    with open(path, "wb") as f:
+        f.write((1000).to_bytes(8, "little"))
+        f.write(b"{}")
+    with pytest.raises(ValueError, match="Truncated safetensors file"):
+        load_safetensors(path)
+
+
 @pytest.mark.parametrize(
     "option",
     [
