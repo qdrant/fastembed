@@ -5,7 +5,7 @@ import numpy as np
 import onnxruntime as ort
 import pytest
 
-from fastembed.sparse.bm25 import Bm25
+from fastembed.sparse.bm25 import Bm25, _is_finite
 from fastembed.sparse.sparse_text_embedding import SparseTextEmbedding
 from tests.utils import delete_model_cache, is_manual_run, should_test_model
 
@@ -418,6 +418,16 @@ def test_bm25_rejects_out_of_range_parameters(kwargs: dict, match: str) -> None:
     # Validation happens before any model download, so no cache is needed.
     with pytest.raises(ValueError, match=match):
         Bm25("Qdrant/bm25", **kwargs)
+
+
+@pytest.mark.skipif(
+    np.finfo(np.longdouble).max <= np.finfo(float).max,
+    reason="np.longdouble is not extended precision on this platform",
+)
+def test_is_finite_preserves_extended_precision() -> None:
+    assert _is_finite(np.longdouble("1e400"))
+    assert not _is_finite(np.longdouble("inf"))
+    assert not _is_finite(np.longdouble("nan"))
 
 
 def test_parallel_matches_serial() -> None:

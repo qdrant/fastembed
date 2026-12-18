@@ -27,6 +27,10 @@ from fastembed.sparse.utils.tokenizer import SimpleTokenizer
 
 
 def _is_finite(value: float) -> bool:
+    if isinstance(value, np.floating):
+        # math.isfinite converts to Python float, which overflows finite
+        # extended-precision values such as np.longdouble("1e400").
+        return bool(np.isfinite(value))
     try:
         return math.isfinite(value)
     except OverflowError:
