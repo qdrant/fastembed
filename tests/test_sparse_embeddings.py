@@ -397,6 +397,25 @@ def test_custom_and_disabled_stemmer_are_mutually_exclusive() -> None:
         Bm25("Qdrant/bm25", stemmer=_PolishStemmer(), disable_stemmer=True)
 
 
+@pytest.mark.parametrize(
+    "kwargs,match",
+    [
+        ({"k": -1}, "k must be finite and non-negative"),
+        ({"k": float("nan")}, "k must be finite and non-negative"),
+        ({"k": float("inf")}, "k must be finite and non-negative"),
+        ({"b": -0.1}, "b must be finite and between 0 and 1"),
+        ({"b": 1.1}, "b must be finite and between 0 and 1"),
+        ({"b": float("nan")}, "b must be finite and between 0 and 1"),
+        ({"token_max_length": 0}, "token_max_length must be at least 1"),
+        ({"token_max_length": -5}, "token_max_length must be at least 1"),
+    ],
+)
+def test_bm25_rejects_out_of_range_parameters(kwargs: dict, match: str) -> None:
+    # Validation happens before any model download, so no cache is needed.
+    with pytest.raises(ValueError, match=match):
+        Bm25("Qdrant/bm25", **kwargs)
+
+
 def test_parallel_matches_serial() -> None:
     model = SparseTextEmbedding(
         "Qdrant/bm25",

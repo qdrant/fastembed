@@ -1,3 +1,4 @@
+import math
 from collections import Counter
 from collections.abc import Iterable
 from functools import lru_cache
@@ -118,8 +119,8 @@ class Bm25(SparseTextEmbeddingBase):
             shipped with the model for the chosen language. Words are lowercased and matched
             before stemming. None uses the default stopwords; an empty set disables filtering.
     Raises:
-        ValueError: If a default stemmer is unavailable for the language, or stemmer is supplied with
-            disable_stemmer=True.
+        ValueError: If a default stemmer is unavailable for the language, stemmer is supplied with
+            disable_stemmer=True, or k, b or token_max_length is out of range.
     """
 
     def __init__(
@@ -139,6 +140,12 @@ class Bm25(SparseTextEmbeddingBase):
     ):
         super().__init__(model_name, cache_dir, **kwargs)
 
+        if isinstance(k, bool) or not math.isfinite(k) or k < 0:
+            raise ValueError(f"k must be finite and non-negative, got {k!r}")
+        if isinstance(b, bool) or not math.isfinite(b) or not 0 <= b <= 1:
+            raise ValueError(f"b must be finite and between 0 and 1, got {b!r}")
+        if isinstance(token_max_length, bool) or token_max_length < 1:
+            raise ValueError(f"token_max_length must be at least 1, got {token_max_length!r}")
         if disable_stemmer and stemmer is not None:
             raise ValueError("stemmer cannot be supplied with disable_stemmer=True")
         if not disable_stemmer and stemmer is None and language not in supported_languages:
