@@ -9,6 +9,7 @@ repo-relative path, not the bare filename.
 """
 
 import json
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -94,6 +95,29 @@ def test_offline_probe_tolerates_auxiliary_file_drift(
         local_files_only=True,
     )
     assert result == str(snapshot)
+
+
+def test_offline_miss_raises_without_error_logs(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A cache-only miss is the caller's expected answer: no ERROR logs, and an error that names the cache."""
+    cache = tmp_path / "cache"
+    model = SimpleNamespace(
+        model="qdrant/fake-onnx",
+        model_file="model.onnx",
+        additional_files=[],
+        sources=SimpleNamespace(hf="qdrant/fake-onnx", url=None, deprecated_tar_struct=False),
+    )
+
+    with (
+        caplog.at_level(logging.ERROR, logger="fastembed.common.model_management"),
+        pytest.raises(ValueError) as error,
+    ):
+        ModelManagement.download_model(model, cache_dir=str(cache), local_files_only=True)
+
+    assert str(cache) in str(error.value)
+    assert "local_files_only" in str(error.value)
+    assert not [record for record in caplog.records if record.levelno >= logging.ERROR]
 
 
 def test_online_download_ignores_older_cached_snapshot(
