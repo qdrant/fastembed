@@ -116,8 +116,11 @@ def test_offline_miss_raises_without_error_logs(tmp_path: Path) -> None:
     finally:
         logger.remove(sink)
 
-    assert str(cache) in str(error.value)
-    assert "local_files_only" in str(error.value)
+    message = str(error.value)
+    assert model.model in message
+    assert str(cache) in message
+    assert "local_files_only=False" in message
+    assert "HF_HUB_OFFLINE" in message
     assert not errors
 
 
