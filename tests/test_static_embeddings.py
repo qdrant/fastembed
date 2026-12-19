@@ -171,6 +171,45 @@ def test_load_safetensors_unsupported_dtype(tmp_path) -> None:
 
 
 @pytest.mark.parametrize(
+    ("raw", "match"),
+    [
+        (b"", "too small"),
+        (b"\x01\x02\x03", "too small"),
+        ((0).to_bytes(8, "little"), "header size"),
+        ((10**12).to_bytes(8, "little") + b"{}", "header size"),
+    ],
+)
+def test_load_safetensors_invalid_header(tmp_path, raw: bytes, match: str) -> None:
+    path = tmp_path / "model.safetensors"
+    path.write_bytes(raw)
+    with pytest.raises(ValueError, match=match):
+        load_safetensors(path)
+
+
+@pytest.mark.parametrize("mmap", [True, False])
+def test_load_safetensors_truncated_data(tmp_path, mmap: bool) -> None:
+    path = tmp_path / "model.safetensors"
+    _write_safetensors(
+        path,
+        {"f32": ("F32", [2, 3], np.arange(6, dtype="<f4").tobytes())},
+    )
+    path.write_bytes(path.read_bytes()[:-4])
+    with pytest.raises(ValueError, match="exceeds file size"):
+        load_safetensors(path, mmap=mmap)
+
+
+@pytest.mark.parametrize("mmap", [True, False])
+def test_load_safetensors_negative_dimension(tmp_path, mmap: bool) -> None:
+    path = tmp_path / "model.safetensors"
+    _write_safetensors(
+        path,
+        {"bad": ("F32", [-2, -3], np.arange(6, dtype="<f4").tobytes())},
+    )
+    with pytest.raises(ValueError, match="non-negative"):
+        load_safetensors(path, mmap=mmap)
+
+
+@pytest.mark.parametrize(
     "option",
     [
         {"threads": 2},
