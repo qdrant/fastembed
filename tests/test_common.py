@@ -1,5 +1,6 @@
 import importlib
 import pkgutil
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -17,6 +18,7 @@ from fastembed import (
     TextEmbedding,
     list_supported_models,
 )
+from fastembed.common.coreml import CoreMLRunner
 from fastembed.common.model_management import ModelManagement
 from fastembed.common.onnx_model import OnnxModel
 from fastembed.common.utils import (
@@ -199,3 +201,38 @@ def test_token_batch_pads_like_the_tokenizer(direction: str, length: int | None)
             assert np.array_equal(token_type_ids, [e.type_ids for e in expected])
         else:
             assert token_type_ids is None
+
+
+@pytest.mark.parametrize("rows", [1, 4])
+def test_coreml_runner_handles_empty_token_sequences(tmp_path, rows: int) -> None:
+    cpu_calls: list[dict[str, np.ndarray]] = []
+
+    def cpu_run(output_names, feed):
+        cpu_calls.append(feed)
+        return [np.zeros((feed["input_ids"].shape[0], 0, 4), dtype=np.float32)]
+
+    fake_session = SimpleNamespace(
+        get_inputs=lambda: [
+            SimpleNamespace(name="input_ids", shape=["batch", "seq"], type="tensor(int64)"),
+            SimpleNamespace(name="attention_mask", shape=["batch", "seq"], type="tensor(int64)"),
+        ],
+        run=cpu_run,
+    )
+    runner = CoreMLRunner(
+        model_path=tmp_path / "model.onnx",
+        cache_dir=tmp_path / "cache",
+        cpu_session=fake_session,
+        options={},
+        lengths=(64,),
+        cpu_max_tokens=2048,
+        cpu_run=cpu_run,
+    )
+    chunk = {
+        "input_ids": np.empty((rows, 0), dtype=np.int64),
+        "attention_mask": np.empty((rows, 0), dtype=np.int64),
+    }
+
+    outputs = runner.run(chunk)
+
+    assert len(cpu_calls) == 1
+    assert outputs[0].shape == (rows, 0, 4)
