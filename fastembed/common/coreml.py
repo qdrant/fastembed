@@ -206,6 +206,8 @@ class CoreMLRunner:
             return [output[:rows] for output in self.session(0).run(output_names, feed)]
 
         rows, width = chunk["input_ids"].shape
+        if width == 0:
+            return self._run_cpu(chunk, output_names)
         mask = chunk.get("attention_mask")
         used = width if mask is None else int(np.flatnonzero(mask.any(axis=0)).max(initial=0)) + 1
         length = next((size for size in self.lengths if size >= used), None)
@@ -234,7 +236,7 @@ class CoreMLRunner:
         step = rows
         if self.tokens and self.cpu_max_tokens is not None:
             # keep long texts within the CPU's token budget, as batching does without CoreML
-            step = max(1, self.cpu_max_tokens // chunk["input_ids"].shape[1])
+            step = max(1, self.cpu_max_tokens // max(chunk["input_ids"].shape[1], 1))
         return self._concat(
             self.cpu_run(output_names, self._rows(chunk, start, step))
             for start in range(0, rows, step)
