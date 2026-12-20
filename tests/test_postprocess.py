@@ -95,6 +95,14 @@ def test_muvera_breaks_ties_across_multiple_bit_flips():
     np.testing.assert_array_equal(result[48:64], vectors[16:32, 0])
 
 
+def test_muvera_normalizes_only_occupied_clusters_with_multiple_tokens():
+    muvera = Muvera(dim=2, k_sim=2, dim_proj=2, r_reps=1)
+    muvera.simhash_projections[0].get_cluster_ids = lambda vectors: np.array([2, 0, 2, 1])
+    vectors = np.array([[2, 4], [3, 5], [6, 8], [7, 9]], dtype=np.float32)
+    result = muvera.process(vectors, fill_empty_clusters=False, normalize_by_count=True)
+    np.testing.assert_array_equal(result.reshape(4, 2), [[3, 5], [7, 9], [4, 6], [0, 0]])
+
+
 def test_muvera_accumulates_interleaved_clusters():
     muvera = Muvera(dim=2, k_sim=2, dim_proj=2, r_reps=1)
     muvera.simhash_projections[0].get_cluster_ids = lambda vectors: np.array([3, 0, 3, 0])

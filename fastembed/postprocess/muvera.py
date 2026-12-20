@@ -364,11 +364,12 @@ class Muvera:
     def _nearest_occupied(self, cluster_ids: np.ndarray, empty_mask: np.ndarray) -> np.ndarray:
         """Return the nearest occupied ID for each empty cluster, preferring smaller IDs."""
         n = len(cluster_ids)
-        empty = cluster_ids[empty_mask]
-        occupied = cluster_ids[~empty_mask]
+        num_empty = np.count_nonzero(empty_mask)
         # For small or sparse assignments, a direct lookup is cheaper than k passes
         # over all n IDs (one neighbor lookup and one minimum per ID per pass).
-        if len(empty) * len(occupied) <= 2 * n * self.k_sim:
+        if num_empty * (n - num_empty) <= 2 * n * self.k_sim:
+            empty = cluster_ids[empty_mask]
+            occupied = cluster_ids[~empty_mask]
             distances = self._cluster_id_popcounts[empty[:, None] ^ occupied]
             return occupied[np.argmin(distances, axis=1)]
 
@@ -490,10 +491,10 @@ class Muvera:
                 empty_mask = cluster_vector_counts == 0
 
             if normalize_by_count:
-                assert empty_mask is not None
                 assert cluster_vector_counts is not None
-                non_empty_mask = ~empty_mask
-                cluster_centers[non_empty_mask] /= cluster_vector_counts[non_empty_mask][:, None]
+                # A singleton's sum is already its mean.
+                multiple = cluster_vector_counts > 1
+                cluster_centers[multiple] /= cluster_vector_counts[multiple, None]
 
             # Fill empty clusters using vectors with minimum Hamming distance
             if fill_empty_clusters:
