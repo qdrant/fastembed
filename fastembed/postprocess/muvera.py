@@ -480,7 +480,7 @@ class Muvera:
             # Treat each (cluster, coordinate) pair as a bin in the flattened centers.
             vector_cluster_ids = simhash.get_cluster_ids(vectors)
             offsets = vector_cluster_ids[:, None] * self.dim
-            cluster_centers = np.bincount(
+            cluster_centers: np.ndarray = np.bincount(
                 (offsets + coordinates).ravel(),
                 weights=weights,
                 minlength=num_partitions * self.dim,
