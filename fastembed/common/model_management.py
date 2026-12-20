@@ -299,6 +299,7 @@ class ModelManagement(Generic[T]):
             "tokenizer_config.json",
             "special_tokens_map.json",
             "preprocessor_config.json",
+            "processor_config.json",
         ]
 
         allow_patterns.extend(extra_patterns)

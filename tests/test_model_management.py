@@ -96,6 +96,23 @@ def test_offline_probe_tolerates_auxiliary_file_drift(
     assert result == str(snapshot)
 
 
+def test_download_includes_both_image_processor_formats(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    download = Mock(return_value=str(tmp_path))
+    monkeypatch.setattr(model_management, "snapshot_download", download)
+    monkeypatch.setattr(model_management, "list_repo_tree", lambda *a, **kw: [])
+    monkeypatch.setattr(
+        model_management, "model_info", lambda *a, **kw: SimpleNamespace(sha="new")
+    )
+
+    ModelManagement.download_files_from_huggingface(
+        "qdrant/fake-onnx", cache_dir=str(tmp_path), extra_patterns=[]
+    )
+    patterns = download.call_args.kwargs["allow_patterns"]
+    assert {"processor_config.json", "preprocessor_config.json"}.issubset(patterns)
+
+
 def test_online_download_ignores_older_cached_snapshot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

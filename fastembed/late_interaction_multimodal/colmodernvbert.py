@@ -11,6 +11,7 @@ from tokenizers import Encoding
 from fastembed.common import ImageInput
 from fastembed.common.model_description import DenseModelDescription, ModelSource
 from fastembed.common.onnx_model import OnnxOutputContext
+from fastembed.common.preprocessor_utils import load_preprocessor_config
 from fastembed.common.types import NumpyArray, OnnxProvider
 from fastembed.common.utils import define_cache_dir, iter_batch
 from fastembed.late_interaction_multimodal.late_interaction_multimodal_embedding_base import (
@@ -147,16 +148,14 @@ class ColModernVBERT(LateInteractionMultimodalEmbeddingBase, OnnxMultimodalModel
 
         # Load image processing configuration
         processor_config_path = self._model_dir / "processor_config.json"
-        with open(processor_config_path) as f:
+        with open(processor_config_path, encoding="utf-8") as f:
             processor_config = json.load(f)
             self.image_seq_len = processor_config.get("image_seq_len", 64)
 
-        preprocessor_config_path = self._model_dir / "preprocessor_config.json"
-        with open(preprocessor_config_path) as f:
-            preprocessor_config = json.load(f)
-            self.max_image_size = preprocessor_config.get("max_image_size", {}).get(
-                "longest_edge", 512
-            )
+        preprocessor_config = load_preprocessor_config(self._model_dir, processor_config)
+        self.max_image_size = preprocessor_config.get("max_image_size", {}).get(
+            "longest_edge", 512
+        )
 
         # Load model configuration
         config_path = self._model_dir / "config.json"

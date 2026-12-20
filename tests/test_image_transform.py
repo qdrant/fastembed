@@ -1,9 +1,11 @@
+import json
 from pathlib import Path
 
 import numpy as np
 import pytest
 from PIL import ExifTags, Image
 
+from fastembed.common.preprocessor_utils import load_preprocessor
 from fastembed.image.transform.functional import normalize, resize
 from fastembed.image.transform.operators import (
     CenterCrop,
@@ -13,6 +15,39 @@ from fastembed.image.transform.operators import (
     ResizeLongestEdge,
     Transform,
 )
+
+
+@pytest.mark.parametrize(
+    ("processor", "standalone", "expected_size"),
+    [
+        (
+            {"image_processor": {"do_resize": True, "size": {"height": 3, "width": 5}}},
+            False,
+            (3, 5),
+        ),
+        ({"image_processor": {}}, True, (6, 8)),
+        ({"image_seq_len": 64}, True, (4, 4)),
+        ({"image_processor": None}, True, (4, 4)),
+        (None, True, (4, 4)),
+    ],
+)
+def test_load_image_processor(
+    tmp_path: Path, processor: dict | None, standalone: bool, expected_size: tuple[int, int]
+) -> None:
+    if processor is not None:
+        (tmp_path / "processor_config.json").write_text(json.dumps(processor), encoding="utf-8")
+    if standalone:
+        config = {"do_center_crop": True, "crop_size": 4}
+        (tmp_path / "preprocessor_config.json").write_text(json.dumps(config), encoding="utf-8")
+
+    transform = load_preprocessor(tmp_path)
+    assert np.asarray(transform([Image.new("RGB", (8, 6))])).shape == (1, 3, *expected_size)
+
+
+def test_invalid_nested_image_processor(tmp_path: Path) -> None:
+    (tmp_path / "processor_config.json").write_text('{"image_processor": []}', encoding="utf-8")
+    with pytest.raises(ValueError, match="image_processor"):
+        load_preprocessor(tmp_path)
 
 
 def test_center_crop_odd_padding_keeps_batch_shape_and_pixels() -> None:
