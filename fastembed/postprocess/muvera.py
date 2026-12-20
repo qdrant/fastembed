@@ -361,6 +361,25 @@ class Muvera:
     def embedding_size(self) -> int:
         return self._get_output_dimension()
 
+    def _nearest_occupied(self, cluster_ids: np.ndarray, empty_mask: np.ndarray) -> np.ndarray:
+        """Return the nearest occupied ID for each empty cluster, preferring smaller IDs."""
+        n = len(cluster_ids)
+        empty = cluster_ids[empty_mask]
+        occupied = cluster_ids[~empty_mask]
+        # For small or sparse assignments, a direct lookup is cheaper than k passes
+        # over all n IDs (one neighbor lookup and one minimum per ID per pass).
+        if len(empty) * len(occupied) <= 2 * n * self.k_sim:
+            distances = self._cluster_id_popcounts[empty[:, None] ^ occupied]
+            return occupied[np.argmin(distances, axis=1)]
+
+        # Encode (Hamming distance, source ID) as distance * n + ID so a single
+        # minimum also breaks ties. No two IDs are more than k flips apart.
+        costs = np.where(empty_mask, (self.k_sim + 1) * n, cluster_ids)
+        for bit in range(self.k_sim):
+            # Extend the best paths so far by either keeping or flipping this bit.
+            costs = np.minimum(costs, costs[cluster_ids ^ (1 << bit)] + n)
+        return costs[empty_mask] % n
+
     def process_document(self, vectors: NumpyArray) -> NumpyArray:
         """
         Encode a document's vectors into a Fixed Dimensional Encoding (FDE).
@@ -479,12 +498,12 @@ class Muvera:
             # Fill empty clusters using vectors with minimum Hamming distance
             if fill_empty_clusters:
                 assert empty_mask is not None
-                # Compare empty clusters only with occupied clusters. Both ID arrays
-                # are sorted, preserving the original argmin tie-breaking order.
-                occupied_ids, first_indices = np.unique(vector_cluster_ids, return_index=True)
-                empty_ids = cluster_center_ids[empty_mask]
-                hamming = self._cluster_id_popcounts[empty_ids[:, None] ^ occupied_ids[None, :]]
-                cluster_centers[empty_mask] = vectors[first_indices[np.argmin(hamming, axis=1)]]
+                if empty_mask.any():
+                    # Use the first token assigned to each occupied cluster.
+                    first_indices = np.full(num_partitions, len(vectors))
+                    np.minimum.at(first_indices, vector_cluster_ids, np.arange(len(vectors)))
+                    nearest = self._nearest_occupied(cluster_center_ids, empty_mask)
+                    cluster_centers[empty_mask] = vectors[first_indices[nearest]]
 
             # Apply random projection for dimensionality reduction if needed
             if self.dim_proj < self.dim:
