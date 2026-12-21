@@ -217,6 +217,7 @@ supported_onnx_models: list[DenseModelDescription] = [
         dim=768,
         description=(
             "Text embeddings, Unimodal (text), English, 512 input tokens truncation, "
+            "Matryoshka embeddings (768, 512, 256 dimensions), "
             "Prefixes for queries/documents: not necessary, 2026 year."
         ),
         license="apache-2.0",
