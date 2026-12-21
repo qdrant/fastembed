@@ -4,9 +4,10 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from tokenizers import Encoding, Tokenizer
+from tokenizers import Encoding
 
 from fastembed.common import OnnxProvider
+from fastembed.common._tokenizers_compat import CompatTokenizer
 from fastembed.common.model_description import DenseModelDescription, ModelSource
 from fastembed.common.onnx_model import OnnxOutputContext
 from fastembed.common.preprocessor_utils import load_tokenizer
@@ -92,7 +93,7 @@ class Colbert(LateInteractionTextEmbeddingBase, OnnxTextModel[NumpyArray]):
             else self._tokenize_query(query=next(iter(documents)))
         )
 
-    def _batch_tokenizer(self, is_doc: bool = True, **kwargs: Any) -> Tokenizer | None:
+    def _batch_tokenizer(self, is_doc: bool = True, **kwargs: Any) -> CompatTokenizer | None:
         # documents are encoded by the tokenizer alone, `_preprocess_onnx_input` adds the marker
         own = (
             type(self).tokenize is Colbert.tokenize
@@ -216,7 +217,7 @@ class Colbert(LateInteractionTextEmbeddingBase, OnnxTextModel[NumpyArray]):
         self.pad_token_id: int | None = None
         self.skip_list: set[int] = set()
 
-        self.query_tokenizer: Tokenizer | None = None
+        self.query_tokenizer: CompatTokenizer | None = None
 
         if not self.lazy_load:
             self.load_onnx_model()

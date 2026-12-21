@@ -6,7 +6,7 @@ from typing import Any
 
 from tokenizers import AddedToken, Tokenizer
 
-from fastembed.common._tokenizers_compat import wrap_tokenizer
+from fastembed.common._tokenizers_compat import CompatTokenizer, wrap_tokenizer
 from fastembed.image.transform.operators import Compose
 
 
@@ -73,7 +73,7 @@ def _resolve_max_context(tokenizer_config: dict[str, Any], model_dir: Path) -> i
     return min(candidates)
 
 
-def load_tokenizer(model_dir: Path) -> tuple[Tokenizer, dict[str, int]]:
+def load_tokenizer(model_dir: Path) -> tuple[CompatTokenizer, dict[str, int]]:
     tokenizer_path = model_dir / "tokenizer.json"
     if not tokenizer_path.exists():
         raise ValueError(f"Could not find tokenizer.json in {model_dir}")

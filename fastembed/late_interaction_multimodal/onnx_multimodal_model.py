@@ -6,9 +6,10 @@ from typing import Any
 
 import numpy as np
 from PIL import Image
-from tokenizers import Encoding, Tokenizer
+from tokenizers import Encoding
 
 from fastembed.common import ImageInput, OnnxProvider
+from fastembed.common._tokenizers_compat import CompatTokenizer
 from fastembed.common.onnx_model import EmbeddingWorker, OnnxModel, OnnxOutputContext, T
 from fastembed.common.preprocessor_utils import load_preprocessor, load_tokenizer
 from fastembed.common.types import Device, NumpyArray
@@ -22,7 +23,7 @@ class OnnxMultimodalModel(OnnxModel[T]):
 
     def __init__(self) -> None:
         super().__init__()
-        self.tokenizer: Tokenizer | None = None
+        self.tokenizer: CompatTokenizer | None = None
         self.processor: Compose | None = None
         self.special_token_to_id: dict[str, int] = {}
 

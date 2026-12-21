@@ -11,7 +11,7 @@ import numpy as np
 from numpy.typing import NDArray
 from tokenizers import Tokenizer
 
-from fastembed.common._tokenizers_compat import wrap_tokenizer
+from fastembed.common._tokenizers_compat import CompatTokenizer, wrap_tokenizer
 from fastembed.common.model_description import DenseModelDescription, ModelSource
 from fastembed.common.safetensors_utils import load_safetensors
 from fastembed.common.types import Device, NumpyArray
@@ -78,7 +78,7 @@ supported_sqrt_tf_models: list[DenseModelDescription] = [
 ]
 
 
-def load_static_tokenizer(model_dir: Path) -> tuple[Tokenizer, int | None]:
+def load_static_tokenizer(model_dir: Path) -> tuple[CompatTokenizer, int | None]:
     """Load the tokenizer of a static model: truncated to MAX_LENGTH, without padding.
 
     Returns the tokenizer and the id of its unknown token, if it has one. Unknown tokens carry no
@@ -201,7 +201,7 @@ class StaticTextEmbedding(TextEmbeddingBase):
         self.embeddings: NumpyArray | None = None
         self.weights: NumpyArray | None = None
         self.token_mapping: NumpyArray | None = None
-        self.tokenizer: Tokenizer | None = None
+        self.tokenizer: CompatTokenizer | None = None
         self.unk_token_id: int | None = None
         if not self.lazy_load:
             self.load_model()

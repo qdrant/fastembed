@@ -14,6 +14,7 @@ import onnxruntime as ort
 from loguru import logger
 from PIL import Image
 
+from fastembed.common._tokenizers_compat import CompatTokenizer
 from fastembed.common.model_description import BaseModelDescription
 from fastembed.common.model_management import ModelManagement
 from fastembed.common.onnx_external_data import link_external_data
@@ -342,7 +343,7 @@ class CoreMLMixin(OnnxModel[T], ModelManagement[D]):
         # onnxruntime reuses compiled models by path alone, so key by the files and fusions too
         key = repr((str(model_path), stats, COREML_DISABLED_OPTIMIZERS))
         key = hashlib.sha256(key.encode()).hexdigest()[:16]
-        tokenizer = getattr(self, "tokenizer", None)
+        tokenizer: CompatTokenizer | None = getattr(self, "tokenizer", None)
         options = coreml_options(self.providers)  # type: ignore[arg-type]
         cache_dir = Path(
             options.pop("ModelCacheDirectory", None) or Path(self.cache_dir) / "coreml"

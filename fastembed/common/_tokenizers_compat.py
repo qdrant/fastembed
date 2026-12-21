@@ -5,10 +5,11 @@ tokenizers 1.0 split `Tokenizer` into an editable tokenizer, which holds the set
 interface it is written against on both versions.
 """
 
-from typing import Any, cast
+from collections.abc import Sequence
+from typing import Any, Protocol
 
 import tokenizers
-from tokenizers import Encoding, Tokenizer
+from tokenizers import AddedToken, Encoding, Tokenizer
 
 TOKENIZERS_V1 = int(tokenizers.__version__.split(".")[0]) >= 1
 
@@ -16,8 +17,35 @@ if TOKENIZERS_V1:
     from tokenizers import Padding, Truncation  # type: ignore[attr-defined]
 
 
+class CompatTokenizer(Protocol):
+    """The part of a 0.x `Tokenizer` that fastembed uses."""
+
+    @property
+    def model(self) -> Any: ...
+    @property
+    def padding(self) -> dict[str, Any] | None: ...
+    @property
+    def truncation(self) -> dict[str, Any] | None: ...
+    def enable_padding(self, **kwargs: Any) -> None: ...
+    def no_padding(self) -> None: ...
+    def enable_truncation(self, max_length: int, **kwargs: Any) -> None: ...
+    def no_truncation(self) -> None: ...
+    def add_special_tokens(self, tokens: list[Any], /) -> int: ...
+    def save(self, path: str, /) -> None: ...
+    def encode(self, sequence: Any, /, *, add_special_tokens: bool = True) -> Encoding: ...
+    def encode_batch(self, inputs: Sequence[Any], /) -> list[Encoding]: ...
+    def encode_batch_fast(
+        self, inputs: Sequence[Any], /, *, add_special_tokens: bool = True
+    ) -> list[Encoding]: ...
+    def decode(self, ids: Sequence[int], /) -> str: ...
+    def token_to_id(self, token: str, /) -> int | None: ...
+    def id_to_token(self, token_id: int, /) -> str | None: ...
+    def get_vocab(self) -> dict[str, int]: ...
+    def get_added_tokens_decoder(self) -> dict[int, AddedToken]: ...
+
+
 class _V1Tokenizer:
-    """The 0.x `Tokenizer` methods fastembed calls, on top of a tokenizers 1.x `Tokenizer`.
+    """`CompatTokenizer` on top of a tokenizers 1.x `Tokenizer`.
 
     Settings go to the editable tokenizer, which is compiled again on the next encode.
     """
@@ -77,32 +105,51 @@ class _V1Tokenizer:
         self._tokenizer.truncation = None
         self._compiled = None
 
-    def add_special_tokens(self, tokens: list[Any]) -> int:
+    def add_special_tokens(self, tokens: list[Any], /) -> int:
         self._compiled = None
         return self._tokenizer.add_special_tokens(tokens)
 
-    def save(self, path: str, pretty: bool = True) -> None:
-        self._tokenizer.save(path, pretty)
+    def save(self, path: str, /) -> None:
+        self._tokenizer.save(path)
 
-    def encode_batch_fast(self, inputs: list[Any], add_special_tokens: bool = True) -> Any:
+    def encode(self, sequence: Any, /, *, add_special_tokens: bool = True) -> Encoding:
+        return self._encoder().encode(sequence, add_special_tokens=add_special_tokens)
+
+    def encode_batch(self, inputs: Sequence[Any], /) -> list[Encoding]:
+        return self._encoder().encode_batch(inputs)
+
+    def encode_batch_fast(
+        self, inputs: Sequence[Any], /, *, add_special_tokens: bool = True
+    ) -> list[Encoding]:
         # 1.x never computes the offsets, which is all that encode_batch_fast skipped
         return self._encoder().encode_batch(inputs, add_special_tokens=add_special_tokens)
 
-    def get_added_tokens_decoder(self) -> Any:
+    def decode(self, ids: Sequence[int], /) -> str:
+        return self._encoder().decode(ids)
+
+    def token_to_id(self, token: str, /) -> int | None:
+        return self._encoder().token_to_id(token)
+
+    def id_to_token(self, token_id: int, /) -> str | None:
+        return self._encoder().id_to_token(token_id)
+
+    def get_vocab(self) -> dict[str, int]:
+        return self._encoder().get_vocab()
+
+    def get_added_tokens_decoder(self) -> dict[int, AddedToken]:
         return self._encoder().added_tokens
 
-    def __getattr__(self, name: str) -> Any:
-        # encode, encode_batch, decode, decode_tokens, token_to_id, id_to_token, get_vocab
-        return getattr(self._encoder(), name)
+    def decode_tokens(self, encoding: Encoding, /) -> list[str]:
+        return self._encoder().decode_tokens(encoding, skip_special_tokens=False)
 
 
-def wrap_tokenizer(tokenizer: Tokenizer) -> Tokenizer:
+def wrap_tokenizer(tokenizer: Tokenizer) -> CompatTokenizer:
     """Give a loaded tokenizer the 0.x interface, which a 0.x tokenizer already has."""
-    return cast(Tokenizer, _V1Tokenizer(tokenizer)) if TOKENIZERS_V1 else tokenizer
+    return _V1Tokenizer(tokenizer) if TOKENIZERS_V1 else tokenizer
 
 
-def encoding_tokens(tokenizer: Any, encoding: Encoding) -> list[str]:
+def encoding_tokens(tokenizer: CompatTokenizer, encoding: Encoding) -> list[str]:
     """The token strings of an encoding, which 1.x encodings no longer carry."""
-    if TOKENIZERS_V1:
-        return tokenizer.decode_tokens(encoding, skip_special_tokens=False)
+    if isinstance(tokenizer, _V1Tokenizer):
+        return tokenizer.decode_tokens(encoding)
     return encoding.tokens
