@@ -17,7 +17,11 @@ def center_crop(
     size: tuple[int, int],
 ) -> NumpyArray:
     if isinstance(image, np.ndarray):
-        _, orig_height, orig_width = image.shape
+        if image.ndim < 2:
+            raise ValueError(
+                f"image must have at least 2 dimensions (..., H, W), got shape {image.shape}"
+            )
+        orig_height, orig_width = image.shape[-2], image.shape[-1]
     else:
         orig_height, orig_width = image.height, image.width
         # (H, W, C) -> (C, H, W)
