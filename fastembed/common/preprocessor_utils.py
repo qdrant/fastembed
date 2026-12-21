@@ -6,6 +6,7 @@ from typing import Any
 
 from tokenizers import AddedToken, Tokenizer
 
+from fastembed.common._tokenizers_compat import wrap_tokenizer
 from fastembed.image.transform.operators import Compose
 
 
@@ -95,7 +96,7 @@ def load_tokenizer(model_dir: Path) -> tuple[Tokenizer, dict[str, int]]:
 
     tokens_map = load_special_tokens(model_dir)
 
-    tokenizer = Tokenizer.from_file(str(tokenizer_path))
+    tokenizer = wrap_tokenizer(Tokenizer.from_file(str(tokenizer_path)))
     # enable_truncation resets the direction to right unless it is passed. The direction is
     # resolved as in transformers: tokenizer_config.json, then tokenizer.json, then right.
     truncation = tokenizer.truncation or {}
