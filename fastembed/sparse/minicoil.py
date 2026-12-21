@@ -8,6 +8,7 @@ from py_rust_stemmers import SnowballStemmer
 from tokenizers import Tokenizer
 
 from fastembed.common import OnnxProvider
+from fastembed.common._tokenizers_compat import get_vocab
 from fastembed.common.coreml import CoreMLMixin
 from fastembed.common.model_description import CoreMLModel, ModelSource, SparseModelDescription
 from fastembed.common.onnx_model import OnnxOutputContext
@@ -174,7 +175,7 @@ class MiniCOIL(
     def _load_tokenizer(self, model_dir: Path) -> None:
         super()._load_tokenizer(model_dir=model_dir)
         assert self.tokenizer is not None
-        self.invert_vocab = {idx: token for token, idx in self.tokenizer.get_vocab().items()}
+        self.invert_vocab = {idx: token for token, idx in get_vocab(self.tokenizer).items()}
         self.special_tokens = set(self.special_token_to_id.keys())
         self.special_tokens_ids = set(self.special_token_to_id.values())
 

@@ -1,10 +1,12 @@
 from collections.abc import Iterable, Sequence
+from functools import partial
 from typing import Any, ClassVar
 
 import numpy as np
 from tokenizers import Encoding
 
 from fastembed.common import ImageInput, OnnxProvider
+from fastembed.common._tokenizers_compat import encode_batch
 from fastembed.common.model_description import DenseModelDescription, ModelSource
 from fastembed.common.onnx_model import OnnxOutputContext
 from fastembed.common.types import Device, NumpyArray
@@ -172,7 +174,7 @@ class ColPali(LateInteractionMultimodalEmbeddingBase, OnnxMultimodalModel[NumpyA
             query += "\n"
 
             texts_query.append(query)
-        encoded = self.tokenizer.encode_batch(texts_query)  # type: ignore[union-attr]
+        encoded = encode_batch(self.tokenizer, texts_query)  # type: ignore[arg-type]
         return encoded
 
     def token_count(
@@ -186,7 +188,9 @@ class ColPali(LateInteractionMultimodalEmbeddingBase, OnnxMultimodalModel[NumpyA
         token_num = 0
         texts = [texts] if isinstance(texts, str) else texts
         assert self.tokenizer is not None
-        tokenize_func = self.tokenize if include_extension else self.tokenizer.encode_batch
+        tokenize_func = (
+            self.tokenize if include_extension else partial(encode_batch, self.tokenizer)
+        )
         for batch in iter_batch(texts, batch_size):
             token_num += sum([sum(encoding.attention_mask) for encoding in tokenize_func(batch)])
         return token_num

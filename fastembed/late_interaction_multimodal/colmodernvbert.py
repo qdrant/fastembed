@@ -1,6 +1,7 @@
 import contextlib
 import json
 from collections.abc import Iterable, Sequence
+from functools import partial
 from typing import Any
 
 import numpy as np
@@ -9,6 +10,7 @@ from PIL import Image
 from tokenizers import Encoding
 
 from fastembed.common import ImageInput
+from fastembed.common._tokenizers_compat import encode, encode_batch, get_padding
 from fastembed.common.model_description import DenseModelDescription, ModelSource
 from fastembed.common.onnx_model import OnnxOutputContext
 from fastembed.common.types import NumpyArray, OnnxProvider
@@ -207,7 +209,7 @@ class ColModernVBERT(LateInteractionMultimodalEmbeddingBase, OnnxMultimodalModel
     def tokenize(self, documents: list[str], **kwargs: Any) -> list[Encoding]:
         # Add query augmentation tokens (matching process_queries logic from colpali-engine)
         augmented_queries = [doc + self.QUERY_AUGMENTATION_TOKEN * 10 for doc in documents]
-        encoded = self.tokenizer.encode_batch(augmented_queries)  # type: ignore[union-attr]
+        encoded = encode_batch(self.tokenizer, augmented_queries)  # type: ignore[arg-type]
         return encoded
 
     def token_count(
@@ -221,7 +223,9 @@ class ColModernVBERT(LateInteractionMultimodalEmbeddingBase, OnnxMultimodalModel
         token_num = 0
         texts = [texts] if isinstance(texts, str) else texts
         assert self.tokenizer is not None
-        tokenize_func = self.tokenize if include_extension else self.tokenizer.encode_batch
+        tokenize_func = (
+            self.tokenize if include_extension else partial(encode_batch, self.tokenizer)
+        )
         for batch in iter_batch(texts, batch_size):
             token_num += sum([sum(encoding.attention_mask) for encoding in tokenize_func(batch)])
         return token_num
@@ -342,8 +346,8 @@ class ColModernVBERT(LateInteractionMultimodalEmbeddingBase, OnnxMultimodalModel
         max_len = max(len(ids) for ids in batch_input_ids)
 
         # Get padding config from tokenizer
-        padding_direction = self.tokenizer.padding["direction"]  # type: ignore[index,union-attr]
-        pad_token_id = self.tokenizer.padding["pad_id"]  # type: ignore[index,union-attr]
+        padding_direction = get_padding(self.tokenizer)["direction"]  # type: ignore[index,arg-type]
+        pad_token_id = get_padding(self.tokenizer)["pad_id"]  # type: ignore[index,arg-type]
 
         # Initialize with pad token
         padded_input_ids = np.full((batch_size, max_len), pad_token_id, dtype=np.int64)
@@ -409,7 +413,7 @@ class ColModernVBERT(LateInteractionMultimodalEmbeddingBase, OnnxMultimodalModel
         expanded_prompt = self.VISUAL_PROMPT_PREFIX.replace("<image>", image_prompt_tokens)
 
         # Tokenize the complete prompt
-        encoded = self.tokenizer.encode(expanded_prompt)  # type: ignore[union-attr]
+        encoded = encode(self.tokenizer, expanded_prompt)  # type: ignore[arg-type]
 
         # Convert to numpy array
         return np.array(encoded.ids, dtype=np.int64)

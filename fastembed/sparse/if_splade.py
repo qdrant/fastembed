@@ -5,6 +5,7 @@ from typing import Any
 import numpy as np
 
 from fastembed.common import OnnxProvider
+from fastembed.common._tokenizers_compat import encode, get_vocab
 from fastembed.common.model_description import ModelSource, SparseModelDescription
 from fastembed.common.onnx_model import OnnxOutputContext
 from fastembed.common.types import Device
@@ -170,7 +171,7 @@ class IfSplade(SparseTextEmbeddingBase, OnnxTextModel[SparseEmbedding]):
         with open(self._model_dir / IDF_FILE) as f:
             token_to_idf: dict[str, float] = json.load(f)
 
-        vocab: dict[str, int] = self.tokenizer.get_vocab()  # type: ignore[union-attr]
+        vocab: dict[str, int] = get_vocab(self.tokenizer)  # type: ignore[arg-type]
         return {vocab[token]: idf for token, idf in token_to_idf.items() if token in vocab}
 
     def embed(
@@ -220,7 +221,7 @@ class IfSplade(SparseTextEmbeddingBase, OnnxTextModel[SparseEmbedding]):
             query = [query]
 
         for text in query:
-            token_ids = set(self.tokenizer.encode(text).ids) - self.special_tokens_ids  # type: ignore[union-attr]
+            token_ids = set(encode(self.tokenizer, text).ids) - self.special_tokens_ids  # type: ignore[arg-type]
             embedding = {
                 token_id: self._token_id_to_idf[token_id]
                 for token_id in sorted(token_ids)

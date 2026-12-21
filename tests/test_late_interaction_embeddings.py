@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 from tokenizers import Tokenizer, models
 
+from fastembed.common._tokenizers_compat import add_special_tokens, get_truncation
 from fastembed.late_interaction.late_interaction_text_embedding import (
     LateInteractionTextEmbedding,
 )
@@ -440,7 +441,7 @@ def test_token_count_without_query_expansion(model_cache, model_name: str) -> No
 def test_colbert_keeps_truncation_direction(tmp_path) -> None:
     vocab = {"[PAD]": 0, "[UNK]": 1, "[MASK]": 2}
     tokenizer = Tokenizer(models.WordLevel(vocab, unk_token="[UNK]"))
-    tokenizer.add_special_tokens(list(vocab))
+    add_special_tokens(tokenizer, list(vocab))
     tokenizer.save(str(tmp_path / "tokenizer.json"))
     tokenizer_config = {"model_max_length": 8, "pad_token": "[PAD]", "truncation_side": "left"}
     (tmp_path / "tokenizer_config.json").write_text(json.dumps(tokenizer_config))
@@ -450,5 +451,5 @@ def test_colbert_keeps_truncation_direction(tmp_path) -> None:
     ).model
     model._load_tokenizer(tmp_path)
 
-    assert model.tokenizer.truncation["direction"] == "left"
-    assert model.query_tokenizer.truncation["direction"] == "left"
+    assert get_truncation(model.tokenizer)["direction"] == "left"
+    assert get_truncation(model.query_tokenizer)["direction"] == "left"

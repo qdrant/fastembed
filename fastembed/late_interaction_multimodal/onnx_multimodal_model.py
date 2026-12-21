@@ -9,6 +9,7 @@ from PIL import Image
 from tokenizers import Encoding, Tokenizer
 
 from fastembed.common import ImageInput, OnnxProvider
+from fastembed.common._tokenizers_compat import encode_batch
 from fastembed.common.onnx_model import EmbeddingWorker, OnnxModel, OnnxOutputContext, T
 from fastembed.common.preprocessor_utils import load_preprocessor, load_tokenizer
 from fastembed.common.types import Device, NumpyArray
@@ -97,7 +98,7 @@ class OnnxMultimodalModel(OnnxModel[T]):
         raise NotImplementedError("Subclasses must implement this method")
 
     def tokenize(self, documents: list[str], **kwargs: Any) -> list[Encoding]:
-        return self.tokenizer.encode_batch(documents)  # type: ignore[union-attr]
+        return encode_batch(self.tokenizer, documents)  # type: ignore[arg-type]
 
     def onnx_embed_text(
         self,

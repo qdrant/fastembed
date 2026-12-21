@@ -1,6 +1,7 @@
 from pathlib import Path
 from typing import Any
 
+from fastembed.common._tokenizers_compat import get_padding, get_truncation, set_padding
 from fastembed.common.model_description import CoreMLModel, DenseModelDescription, ModelSource
 from fastembed.text.onnx_embedding import OnnxTextEmbedding, OnnxTextEmbeddingWorker
 
@@ -46,10 +47,11 @@ class SiglipOnnxTextEmbedding(OnnxTextEmbedding):
     def _load_tokenizer(self, model_dir: Path) -> None:
         super()._load_tokenizer(model_dir=model_dir)
         assert self.tokenizer is not None
-        truncation = self.tokenizer.truncation
-        padding = self.tokenizer.padding
+        truncation = get_truncation(self.tokenizer)
+        padding = get_padding(self.tokenizer)
         if truncation and padding and padding.get("length") is None:
-            self.tokenizer.enable_padding(
+            set_padding(
+                self.tokenizer,
                 direction=padding["direction"],
                 pad_id=padding["pad_id"],
                 pad_type_id=padding["pad_type_id"],

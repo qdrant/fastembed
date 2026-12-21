@@ -6,6 +6,7 @@ from numpy.typing import NDArray
 from py_rust_stemmers import SnowballStemmer
 from tokenizers import Tokenizer
 
+from fastembed.common._tokenizers_compat import encode, id_to_token
 from fastembed.common.types import NumpyArray
 
 
@@ -22,12 +23,12 @@ class VocabTokenizer(VocabTokenizerBase):
         self.tokenizer = tokenizer
 
     def tokenize(self, sentence: str) -> NumpyArray:
-        return np.array(self.tokenizer.encode(sentence).ids)
+        return np.array(encode(self.tokenizer, sentence).ids)
 
     def convert_ids_to_tokens(self, token_ids: NumpyArray) -> list[str]:
         tokens = []
         for token_id in token_ids:
-            token = self.tokenizer.id_to_token(token_id)
+            token = id_to_token(self.tokenizer, token_id)
             if token is None:
                 raise ValueError(f"Token id {token_id} is not in the vocabulary")
             tokens.append(token)

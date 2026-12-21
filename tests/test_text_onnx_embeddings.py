@@ -13,6 +13,7 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 
+from fastembed.common._tokenizers_compat import get_padding
 from fastembed.common.onnx_model import OnnxModel, OnnxOutputContext
 from fastembed.text import onnx_text_model
 from fastembed.text.custom_text_embedding import CustomTextEmbedding
@@ -542,7 +543,7 @@ def test_mixed_length_batch_with_fixed_padding(model_cache, model_name: str, dim
     # both models serialize a fixed padding length of 128 in tokenizer.json; gte-base truncates
     # at 512, so a document longer than 128 makes the batch ragged unless the padding is relaxed
     with model_cache(model_name) as model:
-        assert model.model.tokenizer.padding["length"] is None
+        assert get_padding(model.model.tokenizer)["length"] is None
 
         embeddings = np.stack(list(model.embed(["hello world", "retrieval " * 200])), axis=0)
         assert embeddings.shape == (2, dim)

@@ -6,6 +6,15 @@ from typing import Any
 
 from tokenizers import AddedToken, Tokenizer
 
+from fastembed.common._tokenizers_compat import (
+    add_special_tokens,
+    added_tokens,
+    get_padding,
+    get_truncation,
+    set_padding,
+    set_truncation,
+    token_to_id,
+)
 from fastembed.image.transform.operators import Compose
 
 
@@ -98,8 +107,9 @@ def load_tokenizer(model_dir: Path) -> tuple[Tokenizer, dict[str, int]]:
     tokenizer = Tokenizer.from_file(str(tokenizer_path))
     # enable_truncation resets the direction to right unless it is passed. The direction is
     # resolved as in transformers: tokenizer_config.json, then tokenizer.json, then right.
-    truncation = tokenizer.truncation or {}
-    tokenizer.enable_truncation(
+    truncation = get_truncation(tokenizer) or {}
+    set_truncation(
+        tokenizer,
         max_length=max_context,
         direction=tokenizer_config.get("truncation_side") or truncation.get("direction", "right"),
     )
@@ -108,9 +118,9 @@ def load_tokenizer(model_dir: Path) -> tuple[Tokenizer, dict[str, int]]:
     # tokenizer.json does not carry, and it only gets an id once it is added.
     for token in iter_special_tokens(tokens_map):
         if isinstance(token, str):
-            tokenizer.add_special_tokens([token])
+            add_special_tokens(tokenizer, [token])
         elif isinstance(token, dict):
-            tokenizer.add_special_tokens([AddedToken(**token)])
+            add_special_tokens(tokenizer, [AddedToken(**token)])
 
     # Padding is always normalized to batch-longest. A serialized fixed length shorter than the
     # truncation limit leaves longer encodings untouched, which produces ragged batches, and a
@@ -118,7 +128,7 @@ def load_tokenizer(model_dir: Path) -> tuple[Tokenizer, dict[str, int]]:
     # the serialized settings. The direction follows transformers: `padding_side` from
     # tokenizer_config.json wins over the serialized direction, since some models pad on the left
     # and set it only in the config.
-    padding = tokenizer.padding or {}
+    padding = get_padding(tokenizer) or {}
     pad_token = padding.get("pad_token") or tokenizer_config.get("pad_token")
     if isinstance(pad_token, dict):
         pad_token = pad_token.get("content")
@@ -129,11 +139,12 @@ def load_tokenizer(model_dir: Path) -> tuple[Tokenizer, dict[str, int]]:
     # `pad_token` for every model whose pad token is not the first entry.
     pad_id = padding.get("pad_id", config.get("pad_token_id"))
     if pad_id is None:
-        pad_id = tokenizer.token_to_id(pad_token)
+        pad_id = token_to_id(tokenizer, pad_token)
     if pad_id is None:
         raise ValueError(f"Could not resolve an id for the pad token {pad_token!r} in {model_dir}")
 
-    tokenizer.enable_padding(
+    set_padding(
+        tokenizer,
         direction=tokenizer_config.get("padding_side") or padding.get("direction", "right"),
         pad_id=pad_id,
         pad_type_id=padding.get("pad_type_id", 0),
@@ -144,7 +155,7 @@ def load_tokenizer(model_dir: Path) -> tuple[Tokenizer, dict[str, int]]:
 
     special_token_to_id = {
         token.content: token_id
-        for token_id, token in tokenizer.get_added_tokens_decoder().items()
+        for token_id, token in added_tokens(tokenizer).items()
         if token.special
     }
 

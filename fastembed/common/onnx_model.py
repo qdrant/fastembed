@@ -19,6 +19,7 @@ from numpy.typing import NDArray
 from onnxruntime.capi.onnxruntime_pybind11_state import InvalidArgument
 from tokenizers import Tokenizer
 
+from fastembed.common._tokenizers_compat import encode_batch_fast, get_padding
 from fastembed.common.onnx_external_data import ONNX_SNAPSHOTS_DIR, link_external_data
 from fastembed.common.types import Device, NumpyArray, OnnxProvider
 from fastembed.common.utils import (
@@ -454,12 +455,12 @@ class OnnxModel(Generic[T]):
 
             def padded_counts(chunk: list[Any]) -> list[int]:
                 counts = token_counts(chunk)  # loads the tokenizer with lazy_load
-                padding = self.tokenizer.padding if self.tokenizer is not None else None
+                padding = get_padding(self.tokenizer) if self.tokenizer is not None else None
                 return [padded_length(count, padding) for count in counts]
 
             windows = iter_length_sorted_windows(items, batch_size, padded_counts, **budget)
         else:
-            padding = tokenizer.padding
+            padding = get_padding(tokenizer)
             assert padding is not None
             encode = partial(self._encode_window, tokenizer, type_ids=type_ids)
             windows = (
@@ -477,10 +478,11 @@ class OnnxModel(Generic[T]):
     def _encode_window(
         tokenizer: Tokenizer, items: list[Any], type_ids: bool = False, batch_size: int = 256
     ) -> list[NDArray[np.int32]]:
-        left = tokenizer.padding is not None and tokenizer.padding["direction"] == "left"
+        padding = get_padding(tokenizer)
+        left = padding is not None and padding["direction"] == "left"
         encoded: list[NDArray[np.int32]] = []
         for batch in iter_batch(items, batch_size):
-            for encoding in tokenizer.encode_batch_fast(batch):
+            for encoding in encode_batch_fast(tokenizer, batch):
                 length = sum(encoding.attention_mask)
                 tokens = slice(len(encoding) - length, None) if left else slice(length)
                 ids = encoding.ids[tokens]

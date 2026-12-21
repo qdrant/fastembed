@@ -9,6 +9,7 @@ import numpy as np
 from py_rust_stemmers import SnowballStemmer
 
 from fastembed.common import OnnxProvider
+from fastembed.common._tokenizers_compat import encode, encoding_tokens, get_vocab
 from fastembed.common.model_description import ModelSource, SparseModelDescription
 from fastembed.common.onnx_model import OnnxOutputContext
 from fastembed.common.types import Device
@@ -151,7 +152,7 @@ class Bm42(SparseTextEmbeddingBase, OnnxTextModel[SparseEmbedding]):
         # runs in a parent process which never loads the onnx model.
         self.special_tokens = set(self.special_token_to_id.keys())
         self.special_tokens_ids = set(self.special_token_to_id.values())
-        self.invert_vocab = {idx: token for token, idx in self.tokenizer.get_vocab().items()}  # type: ignore[union-attr]
+        self.invert_vocab = {idx: token for token, idx in get_vocab(self.tokenizer).items()}  # type: ignore[arg-type]
 
     def load_onnx_model(self) -> None:
         self._load_onnx_model(
@@ -352,8 +353,9 @@ class Bm42(SparseTextEmbeddingBase, OnnxTextModel[SparseEmbedding]):
         self._ensure_tokenizer()
 
         for text in query:
-            encoded = self.tokenizer.encode(text)  # type: ignore[union-attr]
-            document_tokens_with_ids = enumerate(encoded.tokens)
+            encoded = encode(self.tokenizer, text)  # type: ignore[arg-type]
+            tokens = encoding_tokens(self.tokenizer, encoded)  # type: ignore[arg-type]
+            document_tokens_with_ids = enumerate(tokens)
             reconstructed = self._reconstruct_bpe(document_tokens_with_ids)
             filtered = self._filter_pair_tokens(reconstructed)
             stemmed = self._stem_pair_tokens(filtered)

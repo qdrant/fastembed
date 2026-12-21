@@ -11,6 +11,7 @@ import numpy as np
 from numpy.typing import NDArray
 from tokenizers import Tokenizer
 
+from fastembed.common._tokenizers_compat import disable_padding, encode_batch_fast, set_truncation
 from fastembed.common.model_description import DenseModelDescription, ModelSource
 from fastembed.common.safetensors_utils import load_safetensors
 from fastembed.common.types import Device, NumpyArray
@@ -88,8 +89,8 @@ def load_static_tokenizer(model_dir: Path) -> tuple[Tokenizer, int | None]:
         raise ValueError(f"Could not find tokenizer.json in {model_dir}")
 
     tokenizer = Tokenizer.from_file(str(tokenizer_path))
-    tokenizer.enable_truncation(max_length=MAX_LENGTH)
-    tokenizer.no_padding()
+    set_truncation(tokenizer, max_length=MAX_LENGTH)
+    disable_padding(tokenizer)
 
     with open(tokenizer_path, encoding="utf-8") as f:
         tokenizer_model = json.load(f)["model"]
@@ -151,7 +152,7 @@ class StaticTextEmbedding(TextEmbeddingBase):
                 Defaults to `fastembed_cache` in the system's temp directory.
             threads (int, optional): Not supported, a warning is raised if set. Tokenization runs on
                 the thread pool of the tokenizers library, which `TOKENIZERS_PARALLELISM=false`
-                turns off.
+                turns off (`tokenizers.set_max_threads(1)` on tokenizers 1.x).
             lazy_load (bool, optional): Whether to load the model during class initialization or
                 on demand. Defaults to False.
             specific_model_path (str, optional): A local directory with `model.safetensors` and
@@ -225,8 +226,8 @@ class StaticTextEmbedding(TextEmbeddingBase):
         """Tokenize a batch into one flat id array plus the number of ids of each document."""
         assert self.tokenizer is not None
         # encode_batch_fast skips the character offsets, which are not needed here.
-        encodings = self.tokenizer.encode_batch_fast(
-            documents, add_special_tokens=self.ADD_SPECIAL_TOKENS
+        encodings = encode_batch_fast(
+            self.tokenizer, documents, add_special_tokens=self.ADD_SPECIAL_TOKENS
         )
         id_lists = [encoding.ids for encoding in encodings]
         lengths = np.fromiter(map(len, id_lists), dtype=np.int64, count=len(documents))

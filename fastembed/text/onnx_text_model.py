@@ -8,6 +8,7 @@ import numpy as np
 from numpy.typing import NDArray
 from tokenizers import Encoding, Tokenizer
 
+from fastembed.common._tokenizers_compat import encode_batch, encode_batch_fast
 from fastembed.common.onnx_model import EmbeddingWorker, OnnxModel, OnnxOutputContext, T
 from fastembed.common.preprocessor_utils import load_tokenizer
 from fastembed.common.types import Device, NumpyArray, OnnxProvider
@@ -86,7 +87,7 @@ class OnnxTextModel(OnnxModel[T]):
         raise NotImplementedError("Subclasses must implement this method")
 
     def tokenize(self, documents: list[str], **kwargs: Any) -> list[Encoding]:
-        return self.tokenizer.encode_batch(documents)  # type: ignore[union-attr]
+        return encode_batch(self.tokenizer, documents)  # type: ignore[arg-type]
 
     def _batch_tokenizer(self, **kwargs: Any) -> Tokenizer | None:
         """The tokenizer `onnx_embed` encodes documents with, None if it does more than that."""
@@ -237,7 +238,7 @@ class OnnxTextModel(OnnxModel[T]):
         return [
             sum(encoding.attention_mask)
             for batch in iter_batch(texts, batch_size)
-            for encoding in self.tokenizer.encode_batch_fast(batch)
+            for encoding in encode_batch_fast(self.tokenizer, batch)
         ]
 
     def _token_count(self, texts: str | Iterable[str], batch_size: int = 1024, **_: Any) -> int:

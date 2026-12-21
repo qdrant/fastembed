@@ -7,6 +7,7 @@ from typing import Any
 import numpy as np
 from tokenizers import Encoding, Tokenizer
 
+from fastembed.common._tokenizers_compat import encode_batch, encode_batch_fast
 from fastembed.common.onnx_model import (
     EmbeddingWorker,
     OnnxModel,
@@ -63,7 +64,7 @@ class OnnxCrossEncoderModel(OnnxModel[float]):
             self._load_tokenizer(model_dir=self._model_dir)
 
     def tokenize(self, pairs: list[tuple[str, str]], **_: Any) -> list[Encoding]:
-        return self.tokenizer.encode_batch(pairs)  # type: ignore[union-attr]
+        return encode_batch(self.tokenizer, pairs)  # type: ignore[arg-type]
 
     def _batch_tokenizer(self) -> Tokenizer | None:
         """The tokenizer `onnx_embed_pairs` encodes pairs with, None if it does more than that."""
@@ -246,7 +247,7 @@ class OnnxCrossEncoderModel(OnnxModel[float]):
         return [
             sum(encoding.attention_mask)
             for batch in iter_batch(pairs, batch_size)
-            for encoding in self.tokenizer.encode_batch_fast(batch)
+            for encoding in encode_batch_fast(self.tokenizer, batch)
         ]
 
     def _token_count(

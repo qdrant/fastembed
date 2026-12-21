@@ -14,6 +14,7 @@ import onnxruntime as ort
 from loguru import logger
 from PIL import Image
 
+from fastembed.common._tokenizers_compat import get_truncation
 from fastembed.common.model_description import BaseModelDescription
 from fastembed.common.model_management import ModelManagement
 from fastembed.common.onnx_external_data import link_external_data
@@ -359,7 +360,7 @@ class CoreMLMixin(OnnxModel[T], ModelManagement[D]):
             cache_dir=cache_dir / self.model_name.replace("/", "--") / key,
             cpu_session=self.model,
             options=options,
-            max_length=(tokenizer.truncation or {}).get("max_length") if tokenizer else None,
+            max_length=(get_truncation(tokenizer) or {}).get("max_length") if tokenizer else None,
             lengths=self._coreml_lengths,
             cpu_max_tokens=cpu_max_tokens,
             cpu_run=self._run_cpu_and_shrink,

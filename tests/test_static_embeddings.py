@@ -6,6 +6,7 @@ from collections.abc import Iterator
 import numpy as np
 import pytest
 
+from fastembed.common._tokenizers_compat import decode, encode
 from fastembed.common.safetensors_utils import load_safetensors
 from fastembed.text.static_embedding import SqrtTfStaticEmbedding, StaticTextEmbedding
 from fastembed.text.text_embedding import TextEmbedding
@@ -71,9 +72,9 @@ def test_batches_match_single_documents(model: TextEmbedding) -> None:
 def test_truncation_to_512_tokens(model: TextEmbedding) -> None:
     long_text = " ".join(f"word{i}" for i in range(2000))
     tokenizer = model.model.tokenizer
-    ids = tokenizer.encode(long_text, add_special_tokens=False).ids
+    ids = encode(tokenizer, long_text, add_special_tokens=False).ids
     assert len(ids) == 512
-    prefix = tokenizer.decode(ids)
+    prefix = decode(tokenizer, ids)
     assert np.allclose(
         next(iter(model.embed(long_text))), next(iter(model.embed(prefix))), atol=1e-6
     )
@@ -237,7 +238,7 @@ def test_constella_zero_pooling() -> None:
     """Verify model-card pooling: keep special and unknown tokens and weigh counts by sqrt(c)."""
     model = TextEmbedding("Qdrant/constella-zero")
     text = "data data data 🤗 pipeline"
-    ids, counts = np.unique(model.model.tokenizer.encode(text).ids, return_counts=True)
+    ids, counts = np.unique(encode(model.model.tokenizer, text).ids, return_counts=True)
     assert 100 in ids and 101 in ids and 102 in ids  # [UNK], [CLS], [SEP]
     # int8 rows, dequantized by their per-row scales in `weights`
     scales = model.model.weights[ids]

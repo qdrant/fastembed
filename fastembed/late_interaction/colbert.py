@@ -7,6 +7,14 @@ import numpy as np
 from tokenizers import Encoding, Tokenizer
 
 from fastembed.common import OnnxProvider
+from fastembed.common._tokenizers_compat import (
+    encode,
+    encode_batch,
+    get_padding,
+    get_truncation,
+    set_padding,
+    set_truncation,
+)
 from fastembed.common.model_description import DenseModelDescription, ModelSource
 from fastembed.common.onnx_model import OnnxOutputContext
 from fastembed.common.preprocessor_utils import load_tokenizer
@@ -102,11 +110,11 @@ class Colbert(LateInteractionTextEmbeddingBase, OnnxTextModel[NumpyArray]):
 
     def _tokenize_query(self, query: str) -> list[Encoding]:
         assert self.query_tokenizer is not None
-        encoded = self.query_tokenizer.encode_batch([query])
+        encoded = encode_batch(self.query_tokenizer, [query])
         return encoded
 
     def _tokenize_documents(self, documents: list[str]) -> list[Encoding]:
-        encoded = self.tokenizer.encode_batch(documents)  # type: ignore[union-attr]
+        encoded = encode_batch(self.tokenizer, documents)  # type: ignore[arg-type]
         return encoded
 
     def token_count(
@@ -123,7 +131,7 @@ class Colbert(LateInteractionTextEmbeddingBase, OnnxTextModel[NumpyArray]):
         tokenizer = self.tokenizer if is_doc else self.query_tokenizer
         assert tokenizer is not None
         for batch in iter_batch(texts, batch_size):
-            for tokens in tokenizer.encode_batch(batch):
+            for tokens in encode_batch(tokenizer, batch):
                 if is_doc:
                     token_num += sum(tokens.attention_mask)
                 else:
@@ -244,19 +252,21 @@ class Colbert(LateInteractionTextEmbeddingBase, OnnxTextModel[NumpyArray]):
         query_tokenizer, _ = load_tokenizer(model_dir=model_dir)
 
         # load_tokenizer always enables both
-        assert tokenizer.padding is not None and tokenizer.truncation is not None
+        padding, truncation = get_padding(tokenizer), get_truncation(tokenizer)
+        assert padding is not None and truncation is not None
         mask_token_id = special_token_to_id[self.MASK_TOKEN]
-        pad_token_id = tokenizer.padding["pad_id"]
+        pad_token_id = padding["pad_id"]
         skip_list = {
-            tokenizer.encode(symbol, add_special_tokens=False).ids[0]
+            encode(tokenizer, symbol, add_special_tokens=False).ids[0]
             for symbol in string.punctuation
         }
         # ensure not to overflow after adding document-marker
-        max_length = tokenizer.truncation["max_length"] - self.RESERVED_MARKER_TOKENS
-        truncation_direction = tokenizer.truncation["direction"]
-        tokenizer.enable_truncation(max_length=max_length, direction=truncation_direction)
-        query_tokenizer.enable_truncation(max_length=max_length, direction=truncation_direction)
-        query_tokenizer.enable_padding(
+        max_length = truncation["max_length"] - self.RESERVED_MARKER_TOKENS
+        truncation_direction = truncation["direction"]
+        set_truncation(tokenizer, max_length=max_length, direction=truncation_direction)
+        set_truncation(query_tokenizer, max_length=max_length, direction=truncation_direction)
+        set_padding(
+            query_tokenizer,
             pad_token=self.MASK_TOKEN,
             pad_id=mask_token_id,
             length=self.MIN_QUERY_LENGTH,
