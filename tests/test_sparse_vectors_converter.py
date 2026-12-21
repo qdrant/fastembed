@@ -58,3 +58,33 @@ def test_minicoil_preserves_empty_vectors(query: bool) -> None:
     assert vector.indices.size == vector.values.size == 0
     assert vector.indices.dtype == np.int32
     assert vector.values.dtype == np.float32
+
+
+def test_minicoil_clean_words_merges_known_and_oov_order_independently() -> None:
+    converter = SparseVectorConverter(set(), SnowballStemmer("english"), k=1.0, b=0.0)
+    known = WordEmbedding("cat", ["cat"], 2, 7, [3.0, 4.0])
+    oov = WordEmbedding("cat^dog", ["cat^dog"], 1, -1, [1.0])
+
+    known_first = {"cat": known, "cat^dog": oov}
+    oov_first = {"cat^dog": oov, "cat": known}
+
+    vec_known_first = converter.embedding_to_vector(known_first, embedding_size=2, vocab_size=100)
+    vec_oov_first = converter.embedding_to_vector(oov_first, embedding_size=2, vocab_size=100)
+    vec_repeat = converter.embedding_to_vector(known_first, embedding_size=2, vocab_size=100)
+
+    assert known.count == 2
+    assert known.forms == ["cat"]
+    assert vec_known_first.indices.tolist() == vec_oov_first.indices.tolist()
+    assert vec_known_first.values.tolist() == pytest.approx(vec_oov_first.values.tolist())
+    assert vec_repeat.values.tolist() == pytest.approx(vec_known_first.values.tolist())
+
+
+def test_minicoil_query_treats_unk_word_id_zero_as_oov() -> None:
+    converter = SparseVectorConverter(set(), SnowballStemmer("english"), k=1.0, b=0.0)
+    sentence = {"unk": WordEmbedding("unk", ["unk"], 1, 0, [1.0, 0.0])}
+
+    doc_vec = converter.embedding_to_vector(sentence, embedding_size=2, vocab_size=100)
+    query_vec = converter.embedding_to_vector_query(sentence, embedding_size=2, vocab_size=100)
+
+    assert query_vec.indices.tolist() == doc_vec.indices.tolist()
+    assert query_vec.values.tolist() == pytest.approx([1.0])
