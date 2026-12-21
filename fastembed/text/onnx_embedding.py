@@ -212,6 +212,18 @@ supported_onnx_models: list[DenseModelDescription] = [
         sources=ModelSource(hf="Qdrant/stella-en-400M-v5-doc-onnx"),
         model_file="model.onnx",
     ),
+    DenseModelDescription(
+        model="Qdrant/polaris-embed-base-en-v1",
+        dim=768,
+        description=(
+            "Text embeddings, Unimodal (text), English, 512 input tokens truncation, "
+            "Prefixes for queries/documents: not necessary, 2026 year."
+        ),
+        license="apache-2.0",
+        size_in_GB=0.6,
+        sources=ModelSource(hf="Qdrant/polaris-embed-base-en-v1"),
+        model_file="onnx/model.onnx",
+    ),
 ]
 
 

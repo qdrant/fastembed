@@ -115,6 +115,9 @@ CANONICAL_VECTOR_VALUES = {
     "Qdrant/stella-en-400M-v5-doc-onnx": np.array(
         [0.00934642, -0.00412083, -0.0927834, -0.00382371, -0.0415402]
     ),
+    "Qdrant/polaris-embed-base-en-v1": np.array(
+        [-0.00021846, -0.00524512, -0.00593744, 0.0428094, 0.01033025]
+    ),
     "minishlab/potion-base-8M": np.array(
         [-0.03432461, -0.08020256, -0.14396408, 0.08480079, 0.01958815]
     ),
