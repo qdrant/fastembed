@@ -72,6 +72,13 @@ def test_minicoil_clean_words_merges_known_and_oov_order_independently() -> None
     vec_oov_first = converter.embedding_to_vector(oov_first, embedding_size=2, vocab_size=100)
     vec_repeat = converter.embedding_to_vector(known_first, embedding_size=2, vocab_size=100)
 
+    cleaned_known_first = converter.clean_words(known_first)
+    cleaned_oov_first = converter.clean_words(oov_first)
+    assert cleaned_known_first["cat"].count == 3
+    assert cleaned_known_first["cat"].forms == ["cat", "cat^dog"]
+    assert cleaned_oov_first["cat"].count == 3
+    assert cleaned_oov_first["cat"].forms == ["cat", "cat^dog"]
+
     assert known.count == 2
     assert known.forms == ["cat"]
     assert vec_known_first.indices.tolist() == vec_oov_first.indices.tolist()
