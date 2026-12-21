@@ -216,8 +216,8 @@ supported_onnx_models: list[DenseModelDescription] = [
         model="Qdrant/polaris-embed-base-en-v1",
         dim=768,
         description=(
-            "Text embeddings, Unimodal (text), English, 512 input tokens truncation, "
-            "8-bit CPU version (~2.4x FP32 throughput on x86 at 256 tokens), "
+            "Text embeddings, Unimodal (text), English, 8192 input tokens truncation, "
+            "8-bit CPU version, "
             "Matryoshka embeddings (768, 512, 256 dimensions), "
             "Prefixes for queries/documents: not necessary, 2026 year."
         ),
@@ -230,7 +230,7 @@ supported_onnx_models: list[DenseModelDescription] = [
         model="Qdrant/polaris-embed-base-en-v1-fp32",
         dim=768,
         description=(
-            "Text embeddings, Unimodal (text), English, 512 input tokens truncation, "
+            "Text embeddings, Unimodal (text), English, 8192 input tokens truncation, "
             "FP32 for GPU inference and full-precision results, "
             "Matryoshka embeddings (768, 512, 256 dimensions), "
             "Prefixes for queries/documents: not necessary, 2026 year."
