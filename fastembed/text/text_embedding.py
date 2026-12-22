@@ -13,6 +13,7 @@ from fastembed.text.multitask_embedding import JinaEmbeddingV3
 from fastembed.text.onnx_embedding import OnnxTextEmbedding
 from fastembed.text.pooled_embedding import PooledEmbedding
 from fastembed.text.pooled_normalized_embedding import PooledNormalizedEmbedding
+from fastembed.text.pooled_tanh_normalized_embedding import PooledTanhNormalizedEmbedding
 from fastembed.text.siglip_embedding import SiglipOnnxTextEmbedding
 from fastembed.text.static_embedding import SqrtTfStaticEmbedding, StaticTextEmbedding
 from fastembed.text.text_embedding_base import TextEmbeddingBase
@@ -28,6 +29,7 @@ class TextEmbedding(TextEmbeddingBase):
         JinaEmbeddingV3,
         BuiltinSentenceEmbedding,
         LastTokenNormalizedEmbedding,
+        PooledTanhNormalizedEmbedding,
         StaticTextEmbedding,
         SqrtTfStaticEmbedding,
         CustomTextEmbedding,
