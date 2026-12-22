@@ -26,6 +26,8 @@ jobs:
           - ubuntu-latest
           - macos-latest
           - windows-latest
+        tokenizers:
+          - locked
         exclude:
           # Exclude 3.11–3.13 for macOS and Windows
           - os: macos-latest
@@ -40,10 +42,15 @@ jobs:
             python-version: '3.12'
           - os: windows-latest
             python-version: '3.13'
+        include:
+          # The lock pins tokenizers 0.x; 1.x has a different API, which the compat layer covers
+          - os: ubuntu-latest
+            python-version: '3.14'
+            tokenizers: '1.x'
 
     runs-on: ${{ matrix.os }}
 
-    name: Python ${{ matrix.python-version }} on ${{ matrix.os }} test
+    name: Python ${{ matrix.python-version }} on ${{ matrix.os }} test${{ matrix.tokenizers == '1.x' && ' with tokenizers 1.x' || '' }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -53,6 +60,9 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Install dependencies
         run: uv sync --locked --no-group dev --no-group docs
+      - name: Install tokenizers 1.x
+        if: matrix.tokenizers == '1.x'
+        run: uv pip install "tokenizers>=1,<2"
 
       - name: Run pytest
         env:

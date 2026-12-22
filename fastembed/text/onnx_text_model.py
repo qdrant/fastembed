@@ -6,8 +6,9 @@ from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
-from tokenizers import Encoding, Tokenizer
+from tokenizers import Encoding
 
+from fastembed.common._tokenizers_compat import CompatTokenizer
 from fastembed.common.onnx_model import EmbeddingWorker, OnnxModel, OnnxOutputContext, T
 from fastembed.common.preprocessor_utils import load_tokenizer
 from fastembed.common.types import Device, NumpyArray, OnnxProvider
@@ -36,7 +37,7 @@ class OnnxTextModel(OnnxModel[T]):
 
     def __init__(self) -> None:
         super().__init__()
-        self.tokenizer: Tokenizer | None = None
+        self.tokenizer: CompatTokenizer | None = None
         self.special_token_to_id: dict[str, int] = {}
 
     def _load_tokenizer(self, model_dir: Path) -> None:
@@ -88,7 +89,7 @@ class OnnxTextModel(OnnxModel[T]):
     def tokenize(self, documents: list[str], **kwargs: Any) -> list[Encoding]:
         return self.tokenizer.encode_batch(documents)  # type: ignore[union-attr]
 
-    def _batch_tokenizer(self, **kwargs: Any) -> Tokenizer | None:
+    def _batch_tokenizer(self, **kwargs: Any) -> CompatTokenizer | None:
         """The tokenizer `onnx_embed` encodes documents with, None if it does more than that."""
         own = (
             type(self).tokenize is OnnxTextModel.tokenize

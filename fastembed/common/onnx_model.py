@@ -17,8 +17,8 @@ import onnxruntime as ort
 from loguru import logger
 from numpy.typing import NDArray
 from onnxruntime.capi.onnxruntime_pybind11_state import InvalidArgument
-from tokenizers import Tokenizer
 
+from fastembed.common._tokenizers_compat import CompatTokenizer
 from fastembed.common.onnx_external_data import ONNX_SNAPSHOTS_DIR, link_external_data
 from fastembed.common.types import Device, NumpyArray, OnnxProvider
 from fastembed.common.utils import (
@@ -222,7 +222,7 @@ class OnnxModel(Generic[T]):
 
     def __init__(self) -> None:
         self.model: ort.InferenceSession | None = None
-        self.tokenizer: Tokenizer | None = None
+        self.tokenizer: CompatTokenizer | None = None
 
     def _preprocess_onnx_input(
         self, onnx_input: dict[str, NumpyArray], **kwargs: Any
@@ -439,7 +439,7 @@ class OnnxModel(Generic[T]):
         items: Iterable[Any],
         batch_size: int,
         token_counts: Callable[[list[Any]], list[int]],
-        tokenizer: Tokenizer | None = None,
+        tokenizer: CompatTokenizer | None = None,
         type_ids: bool = False,
         parallel: bool = False,
     ) -> Iterable[tuple[list[int], Any]]:
@@ -475,7 +475,7 @@ class OnnxModel(Generic[T]):
 
     @staticmethod
     def _encode_window(
-        tokenizer: Tokenizer, items: list[Any], type_ids: bool = False, batch_size: int = 256
+        tokenizer: CompatTokenizer, items: list[Any], type_ids: bool = False, batch_size: int = 256
     ) -> list[NDArray[np.int32]]:
         left = tokenizer.padding is not None and tokenizer.padding["direction"] == "left"
         encoded: list[NDArray[np.int32]] = []

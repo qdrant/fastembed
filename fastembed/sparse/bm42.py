@@ -11,6 +11,7 @@ from py_rust_stemmers import SnowballStemmer
 from fastembed.common import OnnxProvider
 from fastembed.common.model_description import ModelSource, SparseModelDescription
 from fastembed.common.onnx_model import OnnxOutputContext
+from fastembed.common.preprocessor_utils import load_tokenizer
 from fastembed.common.types import Device
 from fastembed.common.utils import define_cache_dir
 from fastembed.sparse.sparse_embedding_base import (
@@ -144,14 +145,16 @@ class Bm42(SparseTextEmbeddingBase, OnnxTextModel[SparseEmbedding]):
             self.load_onnx_model()
 
     def _load_tokenizer(self, model_dir: Path) -> None:
-        super()._load_tokenizer(model_dir=model_dir)
+        tokenizer, self.special_token_to_id = load_tokenizer(model_dir=model_dir)
         # `_reconstruct_bpe` needs the special tokens, and it is also used by `query_embed`,
         # which runs no inference, so they are derived here rather than in `load_onnx_model`.
         # The same goes for `invert_vocab`: with `lazy_load` and `parallel`, post-processing
         # runs in a parent process which never loads the onnx model.
         self.special_tokens = set(self.special_token_to_id.keys())
         self.special_tokens_ids = set(self.special_token_to_id.values())
-        self.invert_vocab = {idx: token for token, idx in self.tokenizer.get_vocab().items()}  # type: ignore[union-attr]
+        self.invert_vocab = {idx: token for token, idx in tokenizer.get_vocab().items()}
+        # set last: other threads take it as a sign that everything above is loaded
+        self.tokenizer = tokenizer
 
     def load_onnx_model(self) -> None:
         self._load_onnx_model(
@@ -350,10 +353,12 @@ class Bm42(SparseTextEmbeddingBase, OnnxTextModel[SparseEmbedding]):
             query = [query]
 
         self._ensure_tokenizer()
+        assert self.tokenizer is not None
 
         for text in query:
-            encoded = self.tokenizer.encode(text)  # type: ignore[union-attr]
-            document_tokens_with_ids = enumerate(encoded.tokens)
+            encoded = self.tokenizer.encode(text)
+            tokens = [self.tokenizer.id_to_token(idx) or "" for idx in encoded.ids]
+            document_tokens_with_ids = enumerate(tokens)
             reconstructed = self._reconstruct_bpe(document_tokens_with_ids)
             filtered = self._filter_pair_tokens(reconstructed)
             stemmed = self._stem_pair_tokens(filtered)

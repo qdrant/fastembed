@@ -11,6 +11,7 @@ import numpy as np
 from numpy.typing import NDArray
 from tokenizers import Tokenizer
 
+from fastembed.common._tokenizers_compat import TOKENIZERS_V1, CompatTokenizer, wrap_tokenizer
 from fastembed.common.model_description import DenseModelDescription, ModelSource
 from fastembed.common.safetensors_utils import load_safetensors
 from fastembed.common.types import Device, NumpyArray
@@ -77,7 +78,7 @@ supported_sqrt_tf_models: list[DenseModelDescription] = [
 ]
 
 
-def load_static_tokenizer(model_dir: Path) -> tuple[Tokenizer, int | None]:
+def load_static_tokenizer(model_dir: Path) -> tuple[CompatTokenizer, int | None]:
     """Load the tokenizer of a static model: truncated to MAX_LENGTH, without padding.
 
     Returns the tokenizer and the id of its unknown token, if it has one. Unknown tokens carry no
@@ -87,9 +88,11 @@ def load_static_tokenizer(model_dir: Path) -> tuple[Tokenizer, int | None]:
     if not tokenizer_path.exists():
         raise ValueError(f"Could not find tokenizer.json in {model_dir}")
 
-    tokenizer = Tokenizer.from_file(str(tokenizer_path))
+    tokenizer = wrap_tokenizer(Tokenizer.from_file(str(tokenizer_path)))
     tokenizer.enable_truncation(max_length=MAX_LENGTH)
     tokenizer.no_padding()
+    # tokenizers 1.x compiles the tokenizer on its first use: do it here, not in the first embed
+    tokenizer.encode("")
 
     with open(tokenizer_path, encoding="utf-8") as f:
         tokenizer_model = json.load(f)["model"]
@@ -151,7 +154,7 @@ class StaticTextEmbedding(TextEmbeddingBase):
                 Defaults to `fastembed_cache` in the system's temp directory.
             threads (int, optional): Not supported, a warning is raised if set. Tokenization runs on
                 the thread pool of the tokenizers library, which `TOKENIZERS_PARALLELISM=false`
-                turns off.
+                turns off (`tokenizers.set_max_threads(1)` on tokenizers 1.x).
             lazy_load (bool, optional): Whether to load the model during class initialization or
                 on demand. Defaults to False.
             specific_model_path (str, optional): A local directory with `model.safetensors` and
@@ -200,7 +203,7 @@ class StaticTextEmbedding(TextEmbeddingBase):
         self.embeddings: NumpyArray | None = None
         self.weights: NumpyArray | None = None
         self.token_mapping: NumpyArray | None = None
-        self.tokenizer: Tokenizer | None = None
+        self.tokenizer: CompatTokenizer | None = None
         self.unk_token_id: int | None = None
         if not self.lazy_load:
             self.load_model()
@@ -228,6 +231,10 @@ class StaticTextEmbedding(TextEmbeddingBase):
         encodings = self.tokenizer.encode_batch_fast(
             documents, add_special_tokens=self.ADD_SPECIAL_TOKENS
         )
+        if TOKENIZERS_V1 and encodings:
+            # reads the ids without building Python lists
+            arrays = [np.from_dlpack(e.ids_dlpack) for e in encodings]  # type: ignore[attr-defined]
+            return np.concatenate(arrays), np.array([len(a) for a in arrays], dtype=np.int64)
         id_lists = [encoding.ids for encoding in encodings]
         lengths = np.fromiter(map(len, id_lists), dtype=np.int64, count=len(documents))
         ids = np.fromiter(
