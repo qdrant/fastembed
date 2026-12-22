@@ -250,6 +250,7 @@ def test_download_model_repairs_corrupt_metadata_and_files_when_online(
 
     def fake_snapshot_download(**kwargs: Any) -> str:
         if not kwargs.get("local_files_only"):
+            assert kwargs["force_download"] is True
             model_file.write_bytes(b"weights")
         return str(snapshot)
 
@@ -294,7 +295,10 @@ def test_save_metadata_preserves_existing_permissions_and_uses_umask(
         model_management, "model_info", lambda *a, **kw: SimpleNamespace(sha="rev")
     )
 
-    prev_umask = os.umask(0o022)
+    set_umask = os.umask
+    prev_umask = set_umask(0o022)
+    # the umask is process-wide, so changing it even briefly affects other threads
+    monkeypatch.setattr(os, "umask", Mock(side_effect=AssertionError("umask changed")))
     try:
         ModelManagement.download_files_from_huggingface(
             "qdrant/fake-onnx",
@@ -304,7 +308,7 @@ def test_save_metadata_preserves_existing_permissions_and_uses_umask(
         )
         assert stat.S_IMODE(metadata_file.stat().st_mode) == 0o644
     finally:
-        os.umask(prev_umask)
+        set_umask(prev_umask)
 
     os.chmod(metadata_file, 0o640)
     ModelManagement.download_files_from_huggingface(
