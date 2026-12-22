@@ -1,14 +1,22 @@
 import os
 import platform
+from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 import pytest
 from PIL import Image
 
 from fastembed import LateInteractionMultimodalEmbedding
+from fastembed.common.utils import define_cache_dir
 from tests.config import TEST_MISC_DIR
-from tests.utils import delete_model_cache
+from tests.utils import delete_model_cache, is_manual_run
+
+FRIDA_MODEL = "frida-embeddings-v2-2b"
+FRIDA_REVISION = "e3c662e783841e48f86544a33ae5d800e50ff5f8"
+
 
 # vectors are abridged and rounded for brevity
 CANONICAL_IMAGE_VALUES = {
@@ -203,3 +211,95 @@ def test_token_count(model_cache) -> None:
         assert short_doc_token_count + long_doc_token_count < model.token_count(
             documents, include_extension=True
         )
+
+
+def test_frida_pinned_offline_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cache = tmp_path / "models--ai-babai--FRIDA-Embeddings-V2-2B-visual-onnx"
+    main = "0" * 40
+    (cache / "refs").mkdir(parents=True)
+    (cache / "refs" / "main").write_text(main)
+    files = (
+        "text.onnx",
+        "image.onnx",
+        "weights.data",
+        "processor_config.json",
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "chat_template.jinja",
+    )
+    for revision in (main, FRIDA_REVISION):
+        snapshot = cache / "snapshots" / revision
+        snapshot.mkdir(parents=True)
+        for file in files:
+            (snapshot / file).touch()
+
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    model = LateInteractionMultimodalEmbedding(
+        FRIDA_MODEL.upper(), cache_dir=str(tmp_path), lazy_load=True
+    )
+    assert model.embedding_size == 128
+    assert model.model.snapshot == cache / "snapshots" / FRIDA_REVISION
+
+
+@pytest.fixture(scope="module")
+def frida_cache_dir() -> Iterator[str | None]:
+    if os.getenv("CI"):
+        # Use runner storage even in the manual workflow, where /tmp can be tmpfs.
+        cache_root = define_cache_dir(
+            os.getenv("FASTEMBED_CACHE_PATH") or os.getenv("RUNNER_TEMP")
+        )
+        # Release the Hub's shared blobs after both cases.
+        with TemporaryDirectory(dir=cache_root, prefix="frida-") as cache_dir:
+            yield cache_dir
+    else:
+        yield None
+
+
+# Abridged [4:7, :7] values from the original FRIDA V2 PyTorch model in FP32.
+# See docs/examples/FRIDA_V2.md for the reference checkpoint and reproduction.
+@pytest.mark.skipif(
+    bool(os.getenv("CI")) and (platform.system() != "Linux" or not is_manual_run()),
+    reason="FRIDA canonical tests run on Linux in scheduled and manual CI jobs",
+)
+@pytest.mark.parametrize(
+    ("modality", "expected_shape", "canonical_values"),
+    [
+        (
+            "text",
+            (33, 128),
+            [
+                [-0.127237, -0.057981, 0.035979, -0.012700, 0.051909, -0.239259, 0.126888],
+                [-0.184630, -0.034007, 0.063111, -0.003940, 0.038456, -0.210965, 0.108594],
+                [-0.174362, 0.042477, 0.111191, -0.077478, -0.023456, 0.040696, -0.037329],
+            ],
+        ),
+        (
+            "image",
+            (94, 128),
+            [
+                [-0.108027, -0.130821, 0.098510, 0.120418, 0.003033, 0.053551, 0.310675],
+                [-0.251162, -0.207704, 0.199101, 0.106760, 0.077011, 0.010516, 0.226130],
+                [-0.273900, -0.218902, 0.167694, 0.112604, 0.007691, -0.001260, 0.151535],
+            ],
+        ),
+    ],
+)
+def test_frida_canonical_embedding(
+    modality, expected_shape, canonical_values, frida_cache_dir
+) -> None:
+    model = LateInteractionMultimodalEmbedding(
+        FRIDA_MODEL,
+        cache_dir=frida_cache_dir,
+        lazy_load=True,
+        providers=["CPUExecutionProvider"],
+    )
+    if modality == "text":
+        result = next(
+            iter(
+                model.embed_text("Как настроить двухфакторную аутентификацию для входа в аккаунт?")
+            )
+        )
+    else:
+        result = next(iter(model.embed_image(TEST_MISC_DIR / "frida-page.png")))
+    assert result.shape == expected_shape
+    np.testing.assert_allclose(result[4:7, :7], canonical_values, atol=2e-3)
