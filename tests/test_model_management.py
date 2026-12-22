@@ -338,6 +338,89 @@ def test_download_model_repairs_files_when_offline_probe_fails(
     assert model_file.read_bytes() == b"weights"
 
 
+def test_download_model_keeps_complete_local_dir_despite_unreadable_cache_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    cache_dir = tmp_path / "cache"
+    repo_dir = cache_dir / "models--qdrant--fake-onnx"
+    repo_dir.mkdir(parents=True)
+    (repo_dir / ModelManagement.METADATA_FILE).write_text("{truncated")
+    local_dir = tmp_path / "local"
+    local_dir.mkdir()
+    (local_dir / "model.onnx").write_bytes(b"weights")
+
+    model = BaseModelDescription(
+        model="qdrant/fake-onnx",
+        sources=ModelSource(hf="qdrant/fake-onnx"),
+        model_file="model.onnx",
+        description="Test fixture",
+        license="Apache-2.0",
+        size_in_GB=0.0,
+    )
+
+    def fake_snapshot_download(**kwargs: Any) -> str:
+        if kwargs.get("local_files_only"):
+            return str(local_dir)
+        raise OSError("hub unavailable")
+
+    monkeypatch.setattr(model_management, "snapshot_download", fake_snapshot_download)
+    monkeypatch.setattr(
+        model_management, "model_info", Mock(side_effect=OSError("hub unavailable"))
+    )
+    monkeypatch.setattr(model_management.time, "sleep", lambda _: None)
+
+    result = ModelManagement.download_model(
+        model, cache_dir=str(cache_dir), local_dir=str(local_dir)
+    )
+    assert result == local_dir
+
+
+def test_download_model_forces_again_when_a_retry_finds_a_truncated_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    repo_dir = tmp_path / "models--qdrant--fake-onnx"
+    snapshot = repo_dir / "snapshots" / "rev"
+    snapshot.mkdir(parents=True)
+    model_file = snapshot / "model.onnx"
+    model_file.write_bytes(b"x")
+    (repo_dir / ModelManagement.METADATA_FILE).write_text("{truncated")
+
+    model = BaseModelDescription(
+        model="qdrant/fake-onnx",
+        sources=ModelSource(hf="qdrant/fake-onnx"),
+        model_file="model.onnx",
+        description="Test fixture",
+        license="Apache-2.0",
+        size_in_GB=0.0,
+    )
+    forced: list[bool] = []
+
+    def fake_snapshot_download(**kwargs: Any) -> str:
+        if kwargs.get("local_files_only"):
+            return str(snapshot)
+        forced.append(bool(kwargs.get("force_download")))
+        if len(forced) == 1:
+            raise OSError("connection reset")
+        if forced[-1]:
+            model_file.write_bytes(b"weights")
+        return str(snapshot)
+
+    hub_file = RepoFile(path="model.onnx", size=len(b"weights"), oid="oid1")
+    monkeypatch.setattr(model_management, "snapshot_download", fake_snapshot_download)
+    monkeypatch.setattr(model_management, "list_repo_tree", lambda *a, **kw: [hub_file])
+    monkeypatch.setattr(
+        model_management, "model_info", lambda *a, **kw: SimpleNamespace(sha="rev")
+    )
+    monkeypatch.setattr(model_management.time, "sleep", lambda _: None)
+
+    assert ModelManagement.download_model(model, cache_dir=str(tmp_path)) == snapshot
+    assert model_file.read_bytes() == b"weights"
+    # the retry after a dropped connection resumes; only a truncated file forces again
+    assert forced == [True, False, True]
+
+
 def test_download_model_falls_back_to_url_when_repo_id_is_invalid(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

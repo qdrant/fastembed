@@ -490,7 +490,7 @@ class ModelManagement(Generic[T]):
                 snapshot_dir, metadata, repo_files=[]
             )  # offline verification
             if not download_successful:
-                raise ValueError(
+                raise CorruptedCacheError(
                     "Files have been corrupted during downloading process. "
                     "Please check your internet connection and try again."
                 )
@@ -751,13 +751,13 @@ class ModelManagement(Generic[T]):
                         for d in probe_dirs
                         if resolved_probe_path == d or d in resolved_probe_path.parents
                     ),
-                    probe_dirs[0],
+                    None,  # e.g. a local_dir, which the cache metadata says nothing about
                 )
-                probe_metadata = matched_dir / cls.METADATA_FILE
                 if (
                     not local_files_only
-                    and probe_metadata.exists()
-                    and cls._load_file_metadata(probe_metadata) is None
+                    and matched_dir is not None
+                    and (matched_dir / cls.METADATA_FILE).exists()
+                    and cls._load_file_metadata(matched_dir / cls.METADATA_FILE) is None
                 ):
                     force_download = True
                 elif (resolved_path / model.model_file).exists() and all(
@@ -811,7 +811,8 @@ class ModelManagement(Generic[T]):
                 # Merged into kwargs so a caller-supplied force_download can't raise a
                 # duplicate keyword error. Cleared straight away: force_download deletes the
                 # partially fetched `.incomplete` file, so leaving it on would make every
-                # retry restart a large download from zero instead of resuming it.
+                # retry restart a large download from zero instead of resuming it. A retry that
+                # finds a file of the wrong size turns it back on.
                 attempt_kwargs = {**kwargs, "force_download": True} if force_download else kwargs
                 force_download = False
                 try:
@@ -825,6 +826,7 @@ class ModelManagement(Generic[T]):
                     )
                     return cls._link_onnx_external_data(model, model_dir)
                 except _HF_DOWNLOAD_ERRORS as e:
+                    force_download = isinstance(e, CorruptedCacheError)
                     logger.error(
                         f"Could not download model from HuggingFace: {e} "
                         "Falling back to other sources."
