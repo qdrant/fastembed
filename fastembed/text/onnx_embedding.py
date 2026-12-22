@@ -2,7 +2,7 @@ import warnings
 from collections.abc import Iterable, Sequence
 from typing import Any
 
-from fastembed.common.coreml import CoreMLMixin
+from fastembed.common.coreml import CoreMLMixin, requests_coreml
 from fastembed.common.model_description import CoreMLModel, DenseModelDescription, ModelSource
 from fastembed.common.onnx_model import OnnxOutputContext
 from fastembed.common.types import Device, ModelVariantWarning, NumpyArray, OnnxProvider
@@ -225,6 +225,7 @@ supported_onnx_models: list[DenseModelDescription] = [
         size_in_GB=0.6,
         sources=ModelSource(hf="Qdrant/polaris-embed-base-en-v1"),
         model_file="onnx/model.onnx",
+        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="Qdrant/polaris-embed-base-en-v1-Q",
@@ -419,6 +420,8 @@ class OnnxTextEmbedding(
                 f"{int8} is running on the GPU, where its int8 operations fall back to the CPU. "
                 f"Use {fp32} instead."
             )
+        elif name == int8 and requests_coreml(self.providers):
+            message = f"To run Polaris on CoreML, use {fp32} instead of {int8}."
         else:
             return
         warnings.warn(
