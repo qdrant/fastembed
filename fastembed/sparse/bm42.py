@@ -350,10 +350,12 @@ class Bm42(SparseTextEmbeddingBase, OnnxTextModel[SparseEmbedding]):
             query = [query]
 
         self._ensure_tokenizer()
+        assert self.tokenizer is not None
 
         for text in query:
-            encoded = self.tokenizer.encode(text)  # type: ignore[union-attr]
-            document_tokens_with_ids = enumerate(self.invert_vocab[idx] for idx in encoded.ids)
+            encoded = self.tokenizer.encode(text)
+            tokens = [self.tokenizer.id_to_token(idx) or "" for idx in encoded.ids]
+            document_tokens_with_ids = enumerate(tokens)
             reconstructed = self._reconstruct_bpe(document_tokens_with_ids)
             filtered = self._filter_pair_tokens(reconstructed)
             stemmed = self._stem_pair_tokens(filtered)
