@@ -107,7 +107,8 @@ class _V1Tokenizer:
         self._tokenizer.padding = None
 
     def enable_truncation(self, max_length: int, **kwargs: Any) -> None:
-        self._tokenizer.truncation = Truncation(max_length, **kwargs)
+        # 1.x can't compile a larger limit, such as the sys.maxsize some configs use for "no limit"
+        self._tokenizer.truncation = Truncation(min(max_length, 2**53), **kwargs)
 
     def no_truncation(self) -> None:
         self._tokenizer.truncation = None

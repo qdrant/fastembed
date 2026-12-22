@@ -9,6 +9,8 @@ from tokenizers import AddedToken, Tokenizer
 from fastembed.common._tokenizers_compat import CompatTokenizer, wrap_tokenizer
 from fastembed.image.transform.operators import Compose
 
+ADDED_TOKEN_FIELDS = ("content", "single_word", "lstrip", "rstrip", "normalized")
+
 
 def load_special_tokens(model_dir: Path) -> dict[str, Any]:
     """Read special_tokens_map.json, treating an absent file as an empty map."""
@@ -111,7 +113,10 @@ def load_tokenizer(model_dir: Path) -> tuple[CompatTokenizer, dict[str, int]]:
         if isinstance(token, str):
             tokenizer.add_special_tokens([token])
         elif isinstance(token, dict):
-            tokenizer.add_special_tokens([AddedToken(**token)])
+            # tokenizers 1.x rejects unknown keys and sets the default of `normalized` from
+            # `special` right here, not when the token is added
+            fields = {key: token[key] for key in ADDED_TOKEN_FIELDS if key in token}
+            tokenizer.add_special_tokens([AddedToken(**fields, special=True)])
 
     # Padding is always normalized to batch-longest. A serialized fixed length shorter than the
     # truncation limit leaves longer encodings untouched, which produces ragged batches, and a
