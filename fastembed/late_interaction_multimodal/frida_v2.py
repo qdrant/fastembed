@@ -364,5 +364,5 @@ class FridaV2(LateInteractionMultimodalEmbeddingBase):
         return sum(
             min(len(encoding.ids), processor.max_length)
             for batch in iter_batch(texts, batch_size)
-            for encoding in processor.tokenizer.encode_batch(batch, add_special_tokens=False)
+            for encoding in processor.tokenizer.encode_batch_fast(batch, add_special_tokens=False)
         )
