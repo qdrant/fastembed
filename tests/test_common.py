@@ -165,6 +165,25 @@ def test_normalize_overflow_preserves_other_rows():
     assert np.isnan(normalized[4]).all()
 
 
+@pytest.mark.parametrize(
+    ("eps", "expected"),
+    [
+        (1e35, 1 / np.sqrt(100_000)),
+        (1e38, 3e34 / 1e38),
+    ],
+)
+def test_normalize_overflow_with_custom_eps_above_scale(eps, expected):
+    embeddings = np.full((1, 100_000), 3e34, dtype=np.float32)
+
+    with np.errstate(over="raise"):
+        normalized = normalize(embeddings, eps=eps)
+
+    assert normalized.dtype == np.float32
+    np.testing.assert_allclose(
+        normalized, np.full((1, 100_000), expected, dtype=np.float32), rtol=1e-6
+    )
+
+
 def test_iter_batch_accepts_positive_size():
     assert list(iter_batch([1, 2, 3, 4, 5], 3)) == [[1, 2, 3], [4, 5]]
 
