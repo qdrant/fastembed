@@ -276,6 +276,88 @@ def test_download_model_repairs_corrupt_metadata_and_files_when_online(
     assert result_offline == snapshot
 
 
+def test_deeply_nested_metadata_is_treated_as_unreadable(tmp_path: Path) -> None:
+    metadata_file = tmp_path / ModelManagement.METADATA_FILE
+    metadata_file.write_text("[" * 200_000)
+    assert ModelManagement._load_file_metadata(metadata_file) is None
+
+
+def test_offline_probe_checks_size_when_blob_id_is_missing(tmp_path: Path) -> None:
+    _seed_cache(
+        tmp_path,
+        files={"model.onnx": b"x" * 10},
+        metadata={"model.onnx": {"size": 999_999}},
+    )
+
+    with pytest.raises(ValueError, match="corrupt"):
+        ModelManagement.download_files_from_huggingface(
+            "qdrant/fake-onnx",
+            cache_dir=str(tmp_path),
+            extra_patterns=["model.onnx"],
+            local_files_only=True,
+        )
+
+
+def test_download_model_repairs_files_when_offline_probe_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    repo_dir = tmp_path / "models--qdrant--fake-onnx"
+    snapshot = repo_dir / "snapshots" / "rev"
+    snapshot.mkdir(parents=True)
+    model_file = snapshot / "model.onnx"
+    model_file.write_bytes(b"x")
+    (repo_dir / ModelManagement.METADATA_FILE).write_text("{truncated")
+
+    model = BaseModelDescription(
+        model="qdrant/fake-onnx",
+        sources=ModelSource(hf="qdrant/fake-onnx"),
+        model_file="model.onnx",
+        description="Test fixture",
+        license="Apache-2.0",
+        size_in_GB=0.0,
+    )
+
+    def fake_snapshot_download(**kwargs: Any) -> str:
+        if kwargs.get("local_files_only"):
+            # what the hub raises when refs/main is missing
+            raise LocalEntryNotFoundError("no cached revision")
+        if kwargs.get("force_download"):
+            model_file.write_bytes(b"weights")
+        return str(snapshot)
+
+    hub_file = RepoFile(path="model.onnx", size=len(b"weights"), oid="oid1")
+    monkeypatch.setattr(model_management, "snapshot_download", fake_snapshot_download)
+    monkeypatch.setattr(model_management, "list_repo_tree", lambda *a, **kw: [hub_file])
+    monkeypatch.setattr(
+        model_management, "model_info", lambda *a, **kw: SimpleNamespace(sha="rev")
+    )
+    monkeypatch.setattr(model_management.time, "sleep", lambda _: None)
+
+    assert ModelManagement.download_model(model, cache_dir=str(tmp_path)) == snapshot
+    assert model_file.read_bytes() == b"weights"
+
+
+def test_download_model_falls_back_to_url_when_repo_id_is_invalid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    model = BaseModelDescription(
+        model="qdrant/fake-onnx",
+        sources=ModelSource(hf="a/b/c", url="https://example.com/fake.tar.gz"),
+        model_file="model.onnx",
+        description="Test fixture",
+        license="Apache-2.0",
+        size_in_GB=0.0,
+    )
+    monkeypatch.setattr(
+        ModelManagement, "retrieve_model_gcs", Mock(return_value=tmp_path / "from-url")
+    )
+
+    result = ModelManagement.download_model(model, cache_dir=str(tmp_path))
+    assert result == tmp_path / "from-url"
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits are not supported on Windows")
 def test_save_metadata_preserves_existing_permissions_and_uses_umask(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -307,18 +389,28 @@ def test_save_metadata_preserves_existing_permissions_and_uses_umask(
             local_files_only=False,
         )
         assert stat.S_IMODE(metadata_file.stat().st_mode) == 0o644
+
+        os.chmod(metadata_file, 0o640)
+        created_modes = []
+        real_dump = json.dump
+
+        def dump_and_record_mode(obj: Any, fp: Any) -> None:
+            created_modes.append(stat.S_IMODE(os.fstat(fp.fileno()).st_mode))
+            real_dump(obj, fp)
+
+        monkeypatch.setattr(model_management.json, "dump", dump_and_record_mode)
+        ModelManagement.download_files_from_huggingface(
+            "qdrant/fake-onnx",
+            cache_dir=str(tmp_path),
+            extra_patterns=["model.onnx"],
+            force_download=True,
+            local_files_only=False,
+        )
+        assert stat.S_IMODE(metadata_file.stat().st_mode) == 0o640
+        # the temp file never has wider permissions than the file it replaces
+        assert [mode & ~0o640 for mode in created_modes] == [0]
     finally:
         set_umask(prev_umask)
-
-    os.chmod(metadata_file, 0o640)
-    ModelManagement.download_files_from_huggingface(
-        "qdrant/fake-onnx",
-        cache_dir=str(tmp_path),
-        extra_patterns=["model.onnx"],
-        force_download=True,
-        local_files_only=False,
-    )
-    assert stat.S_IMODE(metadata_file.stat().st_mode) == 0o640
 
 
 def test_download_model_relative_cache_dir_matches_legacy_snapshot(

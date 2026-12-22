@@ -212,9 +212,11 @@ class ModelManagement(Generic[T]):
 
     @staticmethod
     def _load_file_metadata(metadata_path: Path) -> dict[str, dict[str, int | str]] | None:
+        # blob_id is not required: the offline check needs only the size, and the online check
+        # treats an entry without one as unverified
         try:
             data = json.loads(metadata_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as e:
+        except (OSError, ValueError, RecursionError) as e:
             logger.warning(f"Error reading metadata: {e!s}")
             return None
         if not isinstance(data, dict) or not all(
@@ -222,7 +224,6 @@ class ModelManagement(Generic[T]):
             and isinstance(v, dict)
             and isinstance(v.get("size"), int)
             and not isinstance(v.get("size"), bool)
-            and isinstance(v.get("blob_id"), str)
             for k, v in data.items()
         ):
             logger.warning("Invalid metadata format.")
@@ -313,12 +314,21 @@ class ModelManagement(Generic[T]):
                 if not model_dir.exists():
                     model_dir.mkdir(parents=True, exist_ok=True)
                 candidate = model_dir / f".files_metadata.{uuid.uuid4().hex}.tmp"
+                dest_mode = None
+                if os.name != "nt" and dest_path.exists():
+                    dest_mode = stat.S_IMODE(dest_path.stat().st_mode)
+                create_mode = 0o666 if dest_mode is None else dest_mode
                 # not tempfile, which always creates files as 0600: here the OS applies the umask
-                with open(candidate, "x", encoding="utf-8") as tmp_file:
+                with open(
+                    candidate,
+                    "x",
+                    encoding="utf-8",
+                    opener=lambda path, flags: os.open(path, flags, create_mode),
+                ) as tmp_file:
                     tmp_path = candidate
                     json.dump(meta, tmp_file)
-                if os.name != "nt" and dest_path.exists():
-                    os.chmod(tmp_path, stat.S_IMODE(dest_path.stat().st_mode))
+                if dest_mode is not None:
+                    os.chmod(tmp_path, dest_mode)
                 os.replace(tmp_path, dest_path)
             except (OSError, ValueError) as e:
                 if tmp_path is not None:
@@ -756,8 +766,20 @@ class ModelManagement(Generic[T]):
                     return cls._link_onnx_external_data(model, resolved_path)
             except CorruptedCacheError:
                 force_download = True
-            except Exception:  # noqa: BLE001, S110
-                pass
+            except Exception:  # noqa: BLE001
+                # unreadable metadata can't vouch for whatever is on disk, so re-fetch it. An
+                # invalid repo id or an inaccessible cache is left to the download below.
+                with contextlib.suppress(OSError, ValueError):
+                    metadata_file = (
+                        Path(cache_dir)
+                        / repo_folder_name(repo_id=hf_source, repo_type="model")
+                        / cls.METADATA_FILE
+                    )
+                    force_download = (
+                        not local_files_only
+                        and metadata_file.exists()
+                        and cls._load_file_metadata(metadata_file) is None
+                    )
             finally:
                 enable_progress_bars()
 
