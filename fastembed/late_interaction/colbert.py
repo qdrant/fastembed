@@ -67,13 +67,12 @@ class Colbert(LateInteractionTextEmbeddingBase, OnnxTextModel[NumpyArray]):
             # never calls `load_onnx_model`, so `skip_list` and `pad_token_id` might not be set yet
             self._ensure_tokenizer()
 
-            for i, token_sequence in enumerate(output.input_ids):
-                for j, token_id in enumerate(token_sequence):  # type: ignore
-                    if token_id in self.skip_list or token_id == self.pad_token_id:
-                        output.attention_mask[i, j] = 0
+            keep = output.attention_mask == 1
+            keep &= ~np.isin(output.input_ids, list(self.skip_list))
+            keep &= output.input_ids != self.pad_token_id
 
-            for embedding, attention_mask in zip(output.model_output, output.attention_mask):
-                yield normalize(embedding[attention_mask == 1])
+            for embedding, keep_tokens in zip(output.model_output, keep):
+                yield normalize(embedding[keep_tokens])
 
     def _preprocess_onnx_input(
         self, onnx_input: dict[str, NumpyArray], is_doc: bool = True, **kwargs: Any

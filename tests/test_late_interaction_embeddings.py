@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 from tokenizers import Tokenizer, models
 
+from fastembed.common.onnx_model import OnnxOutputContext
 from fastembed.late_interaction.late_interaction_text_embedding import (
     LateInteractionTextEmbedding,
 )
@@ -452,3 +453,24 @@ def test_colbert_keeps_truncation_direction(tmp_path) -> None:
 
     assert model.tokenizer.truncation["direction"] == "left"
     assert model.query_tokenizer.truncation["direction"] == "left"
+
+
+def test_colbert_document_mask(tmp_path) -> None:
+    model = LateInteractionTextEmbedding(
+        "colbert-ir/colbertv2.0", lazy_load=True, specific_model_path=str(tmp_path)
+    ).model
+    model.tokenizer = Tokenizer(models.WordLevel())
+    model.skip_list = {7}
+    model.pad_token_id = 0
+    mask = np.array([[1, 1, 0, 1, 1], [1, 1, 1, 1, 1]])
+    output = OnnxOutputContext(
+        model_output=np.array([[[3, 4], [1, 1], [2, 2], [0, 5], [1, 1]]] * 2, dtype=np.float32),
+        attention_mask=mask.copy(),
+        input_ids=np.array([[5, 7, 6, 8, 0], [7, 0, 7, 0, 0]]),
+    )
+
+    first, second = model._post_process_onnx_output(output)
+
+    np.testing.assert_allclose(first, [[0.6, 0.8], [0, 1]])
+    assert second.shape == (0, 2)
+    np.testing.assert_array_equal(output.attention_mask, mask)
