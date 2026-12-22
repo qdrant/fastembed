@@ -24,8 +24,33 @@ def normalize(input_array: NumpyArray, p: int = 2, dim: int = 1, eps: float = 1e
         # which turns the norm into inf and the embedding into zeros
         return normalize(input_array.astype(np.float32), p=p, dim=dim, eps=eps).astype(np.float16)
 
-    # Calculate the Lp norm along the specified dimension
-    norm = np.linalg.norm(input_array, ord=p, axis=dim, keepdims=True)
+    # Calculate the Lp norm along the specified dimension. Suppress intermediate
+    # overflow warnings for floating inputs since overflowing finite rows are rescaled below.
+    norm: NDArray[Any]
+    if np.issubdtype(input_array.dtype, np.floating):
+        with np.errstate(over="ignore"):
+            norm = np.linalg.norm(input_array, ord=p, axis=dim, keepdims=True)
+        if np.isinf(norm).any():
+            scale = np.max(np.abs(input_array), axis=dim, keepdims=True)
+            overflow = np.isinf(norm) & np.isfinite(scale) & (scale >= eps)
+            if overflow.any():
+                normalized_array = input_array / np.maximum(norm, eps)
+                safe_scale: NDArray[Any] = np.where(overflow, scale, 1.0).astype(
+                    input_array.dtype, copy=False
+                )
+                scaled = input_array / safe_scale
+                scaled_norm = np.linalg.norm(scaled, ord=p, axis=dim, keepdims=True)
+                safe_scaled_norm: NDArray[Any] = np.where(overflow, scaled_norm, 1.0).astype(
+                    input_array.dtype, copy=False
+                )
+                np.copyto(
+                    normalized_array,
+                    scaled / safe_scaled_norm,
+                    where=np.broadcast_to(overflow, input_array.shape),
+                )
+                return normalized_array
+    else:
+        norm = np.linalg.norm(input_array, ord=p, axis=dim, keepdims=True)
     norm = np.maximum(norm, eps)  # Avoid division by zero
     normalized_array = input_array / norm
     return normalized_array

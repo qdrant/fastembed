@@ -124,6 +124,47 @@ def test_normalize_does_not_overflow_float16():
     assert np.array_equal(normalized, np.full((1, 1024), 1 / 32))
 
 
+@pytest.mark.parametrize(
+    ("dtype", "value", "p", "expected"),
+    [
+        (np.float32, 1e20, 2, 1 / np.sqrt(2)),
+        (np.float32, 3e38, 2, 1 / np.sqrt(2)),
+        (np.float32, 3e38, 1, 0.5),
+        (np.float64, 1e200, 2, 1 / np.sqrt(2)),
+    ],
+)
+def test_normalize_does_not_overflow_float32_or_float64(dtype, value, p, expected):
+    embeddings = np.array([[value, value]], dtype=dtype)
+
+    with np.errstate(over="raise"):
+        normalized = normalize(embeddings, p=p)
+
+    assert normalized.dtype == dtype
+    np.testing.assert_allclose(normalized, np.full((1, 2), expected, dtype=dtype), rtol=1e-6)
+
+
+def test_normalize_overflow_preserves_other_rows():
+    embeddings = np.array(
+        [
+            [1e20, 1e20],
+            [3.0, 4.0],
+            [0.0, 0.0],
+            [np.inf, 1.0],
+            [np.nan, 1.0],
+        ],
+        dtype=np.float32,
+    )
+
+    normalized = normalize(embeddings)
+
+    assert normalized.dtype == np.float32
+    np.testing.assert_allclose(normalized[0], [1 / np.sqrt(2), 1 / np.sqrt(2)], rtol=1e-6)
+    np.testing.assert_allclose(normalized[1], [0.6, 0.8], rtol=1e-6)
+    np.testing.assert_array_equal(normalized[2], [0.0, 0.0])
+    assert np.isnan(normalized[3, 0]) and normalized[3, 1] == 0.0
+    assert np.isnan(normalized[4]).all()
+
+
 def test_iter_batch_accepts_positive_size():
     assert list(iter_batch([1, 2, 3, 4, 5], 3)) == [[1, 2, 3], [4, 5]]
 
