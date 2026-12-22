@@ -11,7 +11,7 @@ import numpy as np
 from numpy.typing import NDArray
 from tokenizers import Tokenizer
 
-from fastembed.common._tokenizers_compat import CompatTokenizer, wrap_tokenizer
+from fastembed.common._tokenizers_compat import TOKENIZERS_V1, CompatTokenizer, wrap_tokenizer
 from fastembed.common.model_description import DenseModelDescription, ModelSource
 from fastembed.common.safetensors_utils import load_safetensors
 from fastembed.common.types import Device, NumpyArray
@@ -231,6 +231,10 @@ class StaticTextEmbedding(TextEmbeddingBase):
         encodings = self.tokenizer.encode_batch_fast(
             documents, add_special_tokens=self.ADD_SPECIAL_TOKENS
         )
+        if TOKENIZERS_V1 and encodings:
+            # reads the ids without building Python lists
+            arrays = [np.from_dlpack(e.ids_dlpack) for e in encodings]  # type: ignore[attr-defined]
+            return np.concatenate(arrays), np.array([len(a) for a in arrays], dtype=np.int64)
         id_lists = [encoding.ids for encoding in encodings]
         lengths = np.fromiter(map(len, id_lists), dtype=np.int64, count=len(documents))
         ids = np.fromiter(
