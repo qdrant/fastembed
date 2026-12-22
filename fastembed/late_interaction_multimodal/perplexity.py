@@ -173,7 +173,8 @@ class PerplexityLate(LateInteractionMultimodalEmbeddingBase, OnnxMultimodalModel
             )
 
     def tokenize(self, documents: list[str], **kwargs: Any) -> list[Encoding]:
-        return self._query_tokenizer.encode_batch(
+        # The templates supply special tokens, and inference only needs IDs and masks.
+        return self._query_tokenizer.encode_batch_fast(
             [self._query_template.format(text=text) for text in documents],
             add_special_tokens=False,
         )
@@ -238,7 +239,7 @@ class PerplexityLate(LateInteractionMultimodalEmbeddingBase, OnnxMultimodalModel
             grids.append((height, width))
             prompts.append(self._image_template.format(image=self._image_token * (height * width)))
 
-        tokens = self.tokenizer.encode_batch(prompts, add_special_tokens=False)
+        tokens = self.tokenizer.encode_batch_fast(prompts, add_special_tokens=False)
         ids, mask, positions, embeddings = self._prepare_text_inputs(tokens)
         for row, ((height, width), vision) in enumerate(zip(grids, features)):
             image_tokens = ids[row] == self._image_token_id

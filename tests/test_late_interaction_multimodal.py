@@ -5,6 +5,7 @@ import platform
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from copy import deepcopy
+from inspect import signature
 from threading import Event
 from unittest.mock import Mock, patch
 
@@ -12,7 +13,6 @@ import numpy as np
 import onnxruntime as ort
 import pytest
 from PIL import Image
-from tokenizers import Tokenizer, models, pre_tokenizers
 
 from fastembed import LateInteractionMultimodalEmbedding
 from fastembed.late_interaction_multimodal.onnx_multimodal_model import OnnxMultimodalModel
@@ -252,32 +252,53 @@ def test_perplexity_image_grid_at_resize_boundary(image_size, expected_grid):
     assert pixels.shape == (np.prod(expected_grid), 1536)
 
 
-def test_perplexity_concurrent_lazy_token_count(tmp_path, monkeypatch):
-    tokenizer = Tokenizer(
-        models.WordLevel({"[PAD]": 0, "[UNK]": 1, "hello": 2, "world": 3, "[Q]": 4}, "[UNK]")
-    )
-    tokenizer.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
-    tokenizer.save(str(tmp_path / "tokenizer.json"))
+@pytest.fixture
+def lazy_perplexity_model(tmp_path):
     configs = {
+        # Both tokenizer versions read this format despite different template constructors.
+        "tokenizer.json": {
+            "model": {
+                "type": "WordLevel",
+                "vocab": {"[PAD]": 0, "[UNK]": 1, "hello": 2, "world": 3, "[Q]": 4, "[BOS]": 5},
+                "unk_token": "[UNK]",
+            },
+            "pre_tokenizer": {"type": "WhitespaceSplit"},
+            "post_processor": {
+                "type": "TemplateProcessing",
+                "single": [
+                    {"SpecialToken": {"id": "[BOS]", "type_id": 0}},
+                    {"Sequence": {"id": "A", "type_id": 0}},
+                ],
+                "pair": [
+                    {"Sequence": {"id": "A", "type_id": 0}},
+                    {"Sequence": {"id": "B", "type_id": 1}},
+                ],
+                "special_tokens": {"[BOS]": {"id": "[BOS]", "ids": [5], "tokens": ["[BOS]"]}},
+            },
+        },
         "tokenizer_config.json": {"model_max_length": 8, "pad_token": "[PAD]"},
+        "special_tokens_map.json": {"additional_special_tokens": ["[Q]"]},
         "sentence_bert_config.json": {"query_length": 3, "document_length": 8},
         "pplx_onnx_config.json": {
             "query_template": "[Q] {text}",
             "image_document_template": "{image}",
             "image_token": "[IMG]",
-            "image_token_id": 5,
+            "image_token_id": 6,
             "skiplist_token_ids": [],
         },
     }
     for name, config in configs.items():
         (tmp_path / name).write_text(json.dumps(config), encoding="utf-8")
-    model = LateInteractionMultimodalEmbedding(
+    return LateInteractionMultimodalEmbedding(
         "perplexity-ai/pplx-embed-v2-late-0.6b",
         specific_model_path=str(tmp_path),
         lazy_load=True,
         local_files_only=True,
     )
-    model = pickle.loads(pickle.dumps(model))
+
+
+def test_perplexity_concurrent_lazy_token_count(lazy_perplexity_model, monkeypatch):
+    model = pickle.loads(pickle.dumps(lazy_perplexity_model))
     tokenizer_loaded, finish_loading, second_started = Event(), Event(), Event()
     load_tokenizer = OnnxMultimodalModel._load_tokenizer
 
@@ -292,7 +313,7 @@ def test_perplexity_concurrent_lazy_token_count(tmp_path, monkeypatch):
 
     monkeypatch.setattr(OnnxMultimodalModel, "_load_tokenizer", pause_after_base_tokenizer)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        first = pool.submit(model.token_count, "hello world")
+        first = pool.submit(model.token_count, "hello")
         try:
             assert tokenizer_loaded.wait(timeout=10)
             second = pool.submit(count_with_extension)
@@ -305,10 +326,20 @@ def test_perplexity_concurrent_lazy_token_count(tmp_path, monkeypatch):
         assert first.result(timeout=10) == 2
         assert second.result(timeout=10) == 3
 
-    assert model.token_count("hello " * 20) == 3
     assert getattr(model.model, "model", None) is None
     restored = pickle.loads(pickle.dumps(model))
     assert restored.token_count("hello world", include_extension=True) == 3
+
+
+def test_perplexity_query_and_document_tokenization(lazy_perplexity_model):
+    assert lazy_perplexity_model.token_count("hello " * 20) == 3
+    model = lazy_perplexity_model.model
+    tokens = model.tokenize(["hello", "world hello world"])
+    assert [encoding.ids for encoding in tokens] == [[4, 2, 0], [4, 3, 2]]
+    assert [encoding.attention_mask for encoding in tokens] == [[1, 1, 0], [1, 1, 1]]
+    assert model.tokenizer is not None
+    (document,) = model.tokenizer.encode_batch(["hello " * 20])
+    assert sum(document.attention_mask) == 8
 
 
 @pytest.mark.parametrize(
@@ -387,7 +418,8 @@ def test_perplexity_worker_device_selection(
     def initialize_workers(pool, stream, **kwargs):
         # Run the pool's actual worker construction synchronously and stop before inference.
         def process(*, target, args):
-            worker_class, *_, worker_kwargs = args
+            arguments = signature(target).bind(*args).arguments
+            worker_class, worker_kwargs = arguments["worker_class"], arguments["kwargs"]
             return Mock(start=lambda: worker_class.start(**worker_kwargs))
 
         with patch.object(pool.ctx, "Process", process):
