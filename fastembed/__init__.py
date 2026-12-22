@@ -6,6 +6,7 @@ from typing import Any
 # A user's own ORT_DISABLE_TELEMETRY (e.g. 0) is kept.
 os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")
 
+from fastembed.common.types import ModelVariantWarning
 from fastembed.image import ImageEmbedding
 from fastembed.late_interaction import LateInteractionTextEmbedding
 from fastembed.late_interaction_multimodal import LateInteractionMultimodalEmbedding
@@ -45,6 +46,7 @@ __all__ = [
     "ImageEmbedding",
     "LateInteractionMultimodalEmbedding",
     "LateInteractionTextEmbedding",
+    "ModelVariantWarning",
     "SparseEmbedding",
     "SparseTextEmbedding",
     "TextEmbedding",
