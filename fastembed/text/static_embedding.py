@@ -91,6 +91,8 @@ def load_static_tokenizer(model_dir: Path) -> tuple[CompatTokenizer, int | None]
     tokenizer = wrap_tokenizer(Tokenizer.from_file(str(tokenizer_path)))
     tokenizer.enable_truncation(max_length=MAX_LENGTH)
     tokenizer.no_padding()
+    # tokenizers 1.x compiles the tokenizer on its first use: do it here, not in the first embed
+    tokenizer.encode("")
 
     with open(tokenizer_path, encoding="utf-8") as f:
         tokenizer_model = json.load(f)["model"]

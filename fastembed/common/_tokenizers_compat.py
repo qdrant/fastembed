@@ -6,6 +6,7 @@ interface it is written against on both versions.
 """
 
 from collections.abc import Sequence
+from copy import copy
 from typing import Any, Protocol
 
 import tokenizers
@@ -47,17 +48,27 @@ class CompatTokenizer(Protocol):
 class _V1Tokenizer:
     """`CompatTokenizer` on top of a tokenizers 1.x `Tokenizer`.
 
-    Settings go to the editable tokenizer, which is compiled again on the next encode.
+    Settings go to the editable tokenizer. Padding and truncation are passed with every encode,
+    so only new special tokens need the tokenizer compiled again.
     """
 
     def __init__(self, tokenizer: Any) -> None:
         self._tokenizer = tokenizer
         self._compiled: Any = None
 
+    def __copy__(self) -> "_V1Tokenizer":
+        """A tokenizer with its own settings, which shares the compiled one."""
+        clone = _V1Tokenizer(copy(self._tokenizer))
+        clone._compiled = self._encoder()
+        return clone
+
     def _encoder(self) -> Any:
         if self._compiled is None:
             self._compiled = self._tokenizer.compile()
         return self._compiled
+
+    def _settings(self) -> dict[str, Any]:
+        return {"padding": self._tokenizer.padding, "truncation": self._tokenizer.truncation}
 
     @property
     def model(self) -> Any:
@@ -91,19 +102,15 @@ class _V1Tokenizer:
 
     def enable_padding(self, **kwargs: Any) -> None:
         self._tokenizer.padding = Padding(**kwargs)
-        self._compiled = None
 
     def no_padding(self) -> None:
         self._tokenizer.padding = None
-        self._compiled = None
 
     def enable_truncation(self, max_length: int, **kwargs: Any) -> None:
         self._tokenizer.truncation = Truncation(max_length, **kwargs)
-        self._compiled = None
 
     def no_truncation(self) -> None:
         self._tokenizer.truncation = None
-        self._compiled = None
 
     def add_special_tokens(self, tokens: list[Any], /) -> int:
         self._compiled = None
@@ -113,16 +120,20 @@ class _V1Tokenizer:
         self._tokenizer.save(path)
 
     def encode(self, sequence: Any, /, *, add_special_tokens: bool = True) -> Encoding:
-        return self._encoder().encode(sequence, add_special_tokens=add_special_tokens)
+        return self._encoder().encode(
+            sequence, add_special_tokens=add_special_tokens, **self._settings()
+        )
 
     def encode_batch(self, inputs: Sequence[Any], /) -> list[Encoding]:
-        return self._encoder().encode_batch(inputs)
+        return self._encoder().encode_batch(inputs, **self._settings())
 
     def encode_batch_fast(
         self, inputs: Sequence[Any], /, *, add_special_tokens: bool = True
     ) -> list[Encoding]:
         # 1.x never computes the offsets, which is all that encode_batch_fast skipped
-        return self._encoder().encode_batch(inputs, add_special_tokens=add_special_tokens)
+        return self._encoder().encode_batch(
+            inputs, add_special_tokens=add_special_tokens, **self._settings()
+        )
 
     def decode(self, ids: Sequence[int], /) -> str:
         return self._encoder().decode(ids)
@@ -139,17 +150,18 @@ class _V1Tokenizer:
     def get_added_tokens_decoder(self) -> dict[int, AddedToken]:
         return self._encoder().added_tokens
 
-    def decode_tokens(self, encoding: Encoding, /) -> list[str]:
-        return self._encoder().decode_tokens(encoding, skip_special_tokens=False)
+
+def get_max_threads() -> int | None:
+    """The tokenizer thread limit of this process, None on 0.x."""
+    return tokenizers.get_max_threads() if TOKENIZERS_V1 else None  # type: ignore[attr-defined]
+
+
+def set_max_threads(limit: int | None) -> None:
+    """Limit the tokenizer threads of this process, does nothing on 0.x."""
+    if TOKENIZERS_V1:
+        tokenizers.set_max_threads(limit)  # type: ignore[attr-defined]
 
 
 def wrap_tokenizer(tokenizer: Tokenizer) -> CompatTokenizer:
     """Give a loaded tokenizer the 0.x interface, which a 0.x tokenizer already has."""
     return _V1Tokenizer(tokenizer) if TOKENIZERS_V1 else tokenizer
-
-
-def encoding_tokens(tokenizer: CompatTokenizer, encoding: Encoding) -> list[str]:
-    """The token strings of an encoding, which 1.x encodings no longer carry."""
-    if isinstance(tokenizer, _V1Tokenizer):
-        return tokenizer.decode_tokens(encoding)
-    return encoding.tokens

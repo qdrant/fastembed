@@ -1,5 +1,6 @@
 import string
 from collections.abc import Iterable, Sequence
+from copy import copy
 from pathlib import Path
 from typing import Any
 
@@ -237,12 +238,12 @@ class Colbert(LateInteractionTextEmbeddingBase, OnnxTextModel[NumpyArray]):
     def _load_tokenizer(self, model_dir: Path) -> None:
         """Load the document and the query tokenizers, and apply colbert's own configuration.
 
-        Both tokenizers are always (re)loaded from disk here, so the truncation length is
+        The tokenizer is always (re)loaded from disk here, so the truncation length is
         derived from the on-disk value and never decremented twice. Both preserve the
         truncation direction resolved by `load_tokenizer`.
         """
         tokenizer, special_token_to_id = load_tokenizer(model_dir=model_dir)
-        query_tokenizer, _ = load_tokenizer(model_dir=model_dir)
+        query_tokenizer = copy(tokenizer)
 
         # load_tokenizer always enables both
         assert tokenizer.padding is not None and tokenizer.truncation is not None
