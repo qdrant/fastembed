@@ -1,14 +1,26 @@
 # This code is a modified copy of the `NLTKWordTokenizer` class from `NLTK` library.
 
 import re
+from functools import cache
 from typing import ClassVar
+
+from fastembed.common.utils import get_all_marks
+
+
+@cache
+def _word_pattern() -> re.Pattern[str]:
+    return re.compile(rf"[\w{get_all_marks()}]+")
 
 
 class SimpleTokenizer:
     @staticmethod
     def tokenize(text: str) -> list[str]:
         # the runs of word characters, as splitting after replacing every other character with a space
-        return re.findall(r"\w+", text.lower())
+        text = text.lower()
+        # ASCII text has no combining marks, and the plain class is faster to match.
+        if text.isascii():
+            return re.findall(r"\w+", text)
+        return _word_pattern().findall(text)
 
 
 class WordTokenizer:
