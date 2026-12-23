@@ -1,10 +1,11 @@
 import json
 import os
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from tokenizers import Tokenizer, models
+from tokenizers import Tokenizer, models, pre_tokenizers
 
 from fastembed.late_interaction.late_interaction_text_embedding import (
     LateInteractionTextEmbedding,
@@ -452,3 +453,43 @@ def test_colbert_keeps_truncation_direction(tmp_path) -> None:
 
     assert model.tokenizer.truncation["direction"] == "left"
     assert model.query_tokenizer.truncation["direction"] == "left"
+
+
+@pytest.mark.parametrize("is_doc", [True, False], ids=["document", "query"])
+@pytest.mark.parametrize("uses_segment_ids", [True, False])
+def test_colbert_aligns_segment_ids_with_marker(tmp_path, is_doc, uses_segment_ids) -> None:
+    vocab = {"[PAD]": 0, "[unused0]": 1, "[unused1]": 2, "[UNK]": 3, "[MASK]": 4, "word": 5}
+    tokenizer = Tokenizer(models.WordLevel(vocab, unk_token="[UNK]"))
+    tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
+    tokenizer.add_special_tokens(["[PAD]", "[UNK]", "[MASK]"])
+    tokenizer.save(str(tmp_path / "tokenizer.json"))
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps({"model_max_length": 64, "pad_token": "[PAD]"})
+    )
+    model = LateInteractionTextEmbedding(
+        "colbert-ir/colbertv2.0",
+        cache_dir=str(tmp_path),
+        lazy_load=True,
+        specific_model_path=str(tmp_path),
+    )
+    model.model._load_tokenizer(tmp_path)
+
+    input_names = ["input_ids", "attention_mask"]
+    if uses_segment_ids:
+        input_names.append("token_type_ids")
+
+    def infer(_output_names, inputs, _run_options):
+        assert inputs.keys() == set(input_names)
+        assert np.all(inputs["input_ids"][:, 1] == (2 if is_doc else 1))
+        if uses_segment_ids:
+            np.testing.assert_array_equal(
+                inputs["token_type_ids"], np.zeros_like(inputs["input_ids"])
+            )
+        return [np.ones((*inputs["input_ids"].shape, 2), dtype=np.float32)]
+
+    model.model.model = SimpleNamespace(
+        get_inputs=lambda: [SimpleNamespace(name=name) for name in input_names], run=infer
+    )
+    texts = ["word word", "word"]
+    embeddings = model.embed(texts) if is_doc else model.query_embed(texts)
+    assert [len(embedding) for embedding in embeddings] == ([3, 2] if is_doc else [32, 32])
