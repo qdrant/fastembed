@@ -161,8 +161,11 @@ def test_onnx_singleton_rejects_invalid_batch_size(
         else:
             infer = partial(model.rerank_pairs, [("query", "document")])
 
-    tokenizer = Tokenizer(WordLevel({"[UNK]": 0}, unk_token="[UNK]"))
-    tokenizer.pre_tokenizer = Whitespace()
+    tokenizer_json = {
+        "model": {"type": "WordLevel", "vocab": {"[UNK]": 0}, "unk_token": "[UNK]"},
+        "pre_tokenizer": {"type": "Whitespace"},
+    }
+    tokenizer = wrap_tokenizer(Tokenizer.from_str(json.dumps(tokenizer_json)))
     tokenizer.enable_padding()
 
     def run(_outputs, inputs, _options):
