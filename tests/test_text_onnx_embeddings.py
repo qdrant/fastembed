@@ -115,6 +115,16 @@ CANONICAL_VECTOR_VALUES = {
     "Qdrant/stella-en-400M-v5-doc-onnx": np.array(
         [0.00934642, -0.00412083, -0.0927834, -0.00382371, -0.0415402]
     ),
+    # Dynamic quantization depends on the full test batch and the ONNX Runtime kernel.
+    "Qdrant/polaris-embed-base-en-v1-Q": (
+        np.array([0.0049, -0.0048, -0.0093, 0.0408, 0.0131]),  # x86 VNNI (Sapphire Rapids)
+        np.array([0.0069, -0.0124, -0.0102, 0.0461, 0.0071]),  # x86 AVX2 (AMD Milan)
+        np.array([0.0011, -0.0087, -0.0086, 0.0449, 0.0047]),  # arm64 (Apple M5, ORT 1.32)
+        np.array([0.0056, -0.0062, -0.0092, 0.0392, 0.0095]),  # arm64 (Apple M5, ORT 1.17/1.23)
+    ),
+    "Qdrant/polaris-embed-base-en-v1": np.array(
+        [-0.00021846, -0.00524512, -0.00593744, 0.0428094, 0.01033025]
+    ),
     "minishlab/potion-base-8M": np.array(
         [-0.03432461, -0.08020256, -0.14396408, 0.08480079, 0.01958815]
     ),

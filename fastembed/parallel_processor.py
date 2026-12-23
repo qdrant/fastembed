@@ -12,6 +12,7 @@ from multiprocessing.sharedctypes import Synchronized as BaseValue
 from queue import Empty, Full
 from typing import Any
 
+from fastembed.common._tokenizers_compat import get_max_threads, set_max_threads
 from fastembed.common.types import Device
 
 # Single item should be processed in less than:
@@ -42,6 +43,7 @@ def _worker(
     num_active_workers: BaseValue,
     worker_id: int,
     kwargs: dict[str, Any] | None = None,
+    tokenizer_threads: int | None = None,
 ) -> None:
     """
     A worker that pulls data pints off the input queue, and places the execution result on the output queue.
@@ -56,6 +58,8 @@ def _worker(
         f"Reader worker: {worker_id} PID: {os.getpid()} Device: {kwargs.get('device_id', 'CPU')}"
     )
     try:
+        # a new process starts without the limit set in the parent
+        set_max_threads(tokenizer_threads)
         worker = worker_class.start(**kwargs)
 
         # Keep going until you get an item that's None.
@@ -143,6 +147,7 @@ class ParallelWorkerPool:
                     self.num_active_workers,
                     worker_id,
                     worker_kwargs,
+                    get_max_threads(),
                 ),
             )
             process.start()

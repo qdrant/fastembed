@@ -1,5 +1,6 @@
 import itertools
 import json
+import sys
 import warnings
 from collections.abc import Iterable
 from multiprocessing import get_all_start_methods
@@ -10,6 +11,7 @@ import numpy as np
 from numpy.typing import NDArray
 from tokenizers import Tokenizer
 
+from fastembed.common._tokenizers_compat import TOKENIZERS_V1, CompatTokenizer, wrap_tokenizer
 from fastembed.common.model_description import DenseModelDescription, ModelSource
 from fastembed.common.safetensors_utils import load_safetensors
 from fastembed.common.types import Device, NumpyArray
@@ -76,7 +78,7 @@ supported_sqrt_tf_models: list[DenseModelDescription] = [
 ]
 
 
-def load_static_tokenizer(model_dir: Path) -> tuple[Tokenizer, int | None]:
+def load_static_tokenizer(model_dir: Path) -> tuple[CompatTokenizer, int | None]:
     """Load the tokenizer of a static model: truncated to MAX_LENGTH, without padding.
 
     Returns the tokenizer and the id of its unknown token, if it has one. Unknown tokens carry no
@@ -86,9 +88,11 @@ def load_static_tokenizer(model_dir: Path) -> tuple[Tokenizer, int | None]:
     if not tokenizer_path.exists():
         raise ValueError(f"Could not find tokenizer.json in {model_dir}")
 
-    tokenizer = Tokenizer.from_file(str(tokenizer_path))
+    tokenizer = wrap_tokenizer(Tokenizer.from_file(str(tokenizer_path)))
     tokenizer.enable_truncation(max_length=MAX_LENGTH)
     tokenizer.no_padding()
+    # tokenizers 1.x compiles the tokenizer on its first use: do it here, not in the first embed
+    tokenizer.encode("")
 
     with open(tokenizer_path, encoding="utf-8") as f:
         tokenizer_model = json.load(f)["model"]
@@ -99,6 +103,10 @@ def load_static_tokenizer(model_dir: Path) -> tuple[Tokenizer, int | None]:
         vocab = tokenizer_model.get("vocab")
         unk_token_id = vocab.get(unk_token) if unk_token and isinstance(vocab, dict) else None
     return tokenizer, unk_token_id
+
+
+# off macOS numpy's BLAS is OpenBLAS, whose threads keep spinning and slow the next tokenization
+POOL_WITH_BLAS = sys.platform == "darwin"
 
 
 class StaticTextEmbedding(TextEmbeddingBase):
@@ -112,6 +120,9 @@ class StaticTextEmbedding(TextEmbeddingBase):
     # the temporary memory of pooling to about 60 MiB, however long, diverse or many the documents
     # are.
     POOLING_CELLS = 4_000_000
+
+    # without BLAS, texts averaging this many tokens sum each distinct token once, times its count
+    GROUP_REPEATS_FROM_TOKENS = 128
 
     # How tokens are pooled. The defaults are model2vec's: no special tokens, [UNK] left out of
     # the mean, and a token seen c times in a text (its term frequency) weighs c. With
@@ -143,7 +154,7 @@ class StaticTextEmbedding(TextEmbeddingBase):
                 Defaults to `fastembed_cache` in the system's temp directory.
             threads (int, optional): Not supported, a warning is raised if set. Tokenization runs on
                 the thread pool of the tokenizers library, which `TOKENIZERS_PARALLELISM=false`
-                turns off.
+                turns off (`tokenizers.set_max_threads(1)` on tokenizers 1.x).
             lazy_load (bool, optional): Whether to load the model during class initialization or
                 on demand. Defaults to False.
             specific_model_path (str, optional): A local directory with `model.safetensors` and
@@ -192,7 +203,7 @@ class StaticTextEmbedding(TextEmbeddingBase):
         self.embeddings: NumpyArray | None = None
         self.weights: NumpyArray | None = None
         self.token_mapping: NumpyArray | None = None
-        self.tokenizer: Tokenizer | None = None
+        self.tokenizer: CompatTokenizer | None = None
         self.unk_token_id: int | None = None
         if not self.lazy_load:
             self.load_model()
@@ -220,6 +231,10 @@ class StaticTextEmbedding(TextEmbeddingBase):
         encodings = self.tokenizer.encode_batch_fast(
             documents, add_special_tokens=self.ADD_SPECIAL_TOKENS
         )
+        if TOKENIZERS_V1 and encodings:
+            # reads the ids without building Python lists
+            arrays = [np.from_dlpack(e.ids_dlpack) for e in encodings]  # type: ignore[attr-defined]
+            return np.concatenate(arrays), np.array([len(a) for a in arrays], dtype=np.int64)
         id_lists = [encoding.ids for encoding in encodings]
         lengths = np.fromiter(map(len, id_lists), dtype=np.int64, count=len(documents))
         ids = np.fromiter(
@@ -254,6 +269,7 @@ class StaticTextEmbedding(TextEmbeddingBase):
         np.add.reduceat or a loop over the documents. Documents whose count matrix would exceed
         POOLING_CELLS are halved until it fits, which bounds the temporary memory. A single
         document skips the count matrix.
+        Without POOL_WITH_BLAS, `_sum_rows_per_document` sums them without BLAS.
         """
         assert self.embeddings is not None
         if not ids.size:
@@ -269,12 +285,14 @@ class StaticTextEmbedding(TextEmbeddingBase):
                 scales = np.sqrt(term_frequency, dtype=np.float32)
                 if self.weights is not None:  # rows are token ids: no sqrt model has a `mapping`
                     scales *= self.weights[distinct_rows]
-                return (scales @ self.embeddings[distinct_rows])[None]
+                return np.einsum("i,ij->j", scales, self.embeddings[distinct_rows])[None]
             vectors = self.embeddings[rows]
             if self.weights is not None:
                 # float32, as in the count matrix: float16 products round, underflow and overflow.
                 vectors = np.multiply(vectors, self.weights[ids, None], dtype=np.float32)
             return vectors.sum(axis=0, keepdims=True, dtype=np.float32)
+        if not POOL_WITH_BLAS:
+            return self._sum_rows_per_document(ids, rows, lengths)
         distinct_rows, row_index = np.unique(rows, return_inverse=True)
         if len(lengths) > 1 and len(lengths) * len(distinct_rows) > self.POOLING_CELLS:
             half = len(lengths) // 2
@@ -300,6 +318,46 @@ class StaticTextEmbedding(TextEmbeddingBase):
             if self.weights is not None:  # rows are token ids: no sqrt model has a `mapping`
                 counts *= self.weights[distinct_rows]
         return counts @ self.embeddings[distinct_rows]
+
+    def _sum_rows_per_document(
+        self, ids: NDArray[np.int64], rows: NDArray[Any], lengths: NDArray[np.int64]
+    ) -> NumpyArray:
+        """`_sum_rows` without BLAS, one document at a time."""
+        assert self.embeddings is not None
+        embeddings = self.embeddings
+        sums = np.zeros((len(lengths), embeddings.shape[1]), dtype=np.float32)
+        # weights are per token id, and a `mapping` may share rows between ids
+        group = self.weights is None and len(ids) >= self.GROUP_REPEATS_FROM_TOKENS * len(lengths)
+        if self.SQRT_TERM_FREQUENCY or group:
+            vocabulary = embeddings.shape[0]
+            doc_index = np.repeat(np.arange(len(lengths), dtype=np.int64), lengths)
+            pairs, counts = np.unique(doc_index * vocabulary + rows, return_counts=True)
+            rows = pairs % vocabulary
+            lengths = np.bincount(pairs // vocabulary, minlength=len(lengths))
+            if not self.SQRT_TERM_FREQUENCY:
+                scales: NumpyArray | None = counts.astype(np.float32)
+            else:
+                scales = np.sqrt(counts, dtype=np.float32)
+                if self.weights is not None:
+                    scales *= self.weights[rows]
+        else:
+            scales = None if self.weights is None else self.weights[ids]
+        start = 0
+        for i, end in enumerate(np.cumsum(lengths).tolist()):
+            vectors = embeddings.take(rows[start:end], axis=0)
+            if scales is None:
+                vectors.sum(axis=0, dtype=np.float32, out=sums[i])
+            else:
+                np.einsum(
+                    "i,ij->j",
+                    scales[start:end],
+                    vectors,
+                    dtype=np.float32,
+                    casting="same_kind",
+                    out=sums[i],
+                )
+            start = end
+        return sums
 
     def embed(
         self,

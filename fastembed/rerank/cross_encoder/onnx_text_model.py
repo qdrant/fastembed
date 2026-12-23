@@ -5,8 +5,9 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from tokenizers import Encoding, Tokenizer
+from tokenizers import Encoding
 
+from fastembed.common._tokenizers_compat import CompatTokenizer
 from fastembed.common.onnx_model import (
     EmbeddingWorker,
     OnnxModel,
@@ -71,7 +72,7 @@ class OnnxCrossEncoderModel(OnnxModel[float]):
     def tokenize(self, pairs: list[tuple[str, str]], **_: Any) -> list[Encoding]:
         return self.tokenizer.encode_batch(pairs)  # type: ignore[union-attr]
 
-    def _batch_tokenizer(self) -> Tokenizer | None:
+    def _batch_tokenizer(self) -> CompatTokenizer | None:
         """The tokenizer `onnx_embed_pairs` encodes pairs with, None if it does more than that."""
         own = (
             type(self).tokenize is OnnxCrossEncoderModel.tokenize
