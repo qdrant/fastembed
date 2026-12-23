@@ -131,6 +131,35 @@ def test_online_download_ignores_older_cached_snapshot(
     assert list(metadata) == [str(Path("snapshots/new/tokenizer.json"))]
 
 
+def test_online_verification_detects_truncated_local_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = tmp_path / "cache"
+    rel_key = str(Path(f"snapshots/{REVISION}/onnx/model.onnx"))
+    expected_size = 64
+    repo_dir = _seed_cache(
+        cache,
+        files={rel_key: b"bad"},
+        metadata={rel_key: {"size": expected_size, "blob_id": "modelblob"}},
+    )
+    snapshot = repo_dir / "snapshots" / REVISION
+
+    hub_file = RepoFile(path="onnx/model.onnx", size=expected_size, oid="modelblob")
+    monkeypatch.setattr(model_management, "snapshot_download", lambda **kwargs: str(snapshot))
+    monkeypatch.setattr(model_management, "list_repo_tree", lambda *a, **kw: [hub_file])
+    monkeypatch.setattr(
+        model_management, "model_info", lambda *a, **kw: SimpleNamespace(sha=REVISION)
+    )
+
+    with pytest.raises(ValueError, match="corrupted"):
+        ModelManagement.download_files_from_huggingface(
+            "qdrant/fake-onnx",
+            cache_dir=str(cache),
+            extra_patterns=["onnx/model.onnx"],
+            local_files_only=False,
+        )
+
+
 @pytest.mark.parametrize("retries,delays", [(1, []), (3, [3.0, 9.0])])
 @pytest.mark.parametrize("with_url_fallback", [False, True])
 def test_download_failure_only_sleeps_between_attempts(
