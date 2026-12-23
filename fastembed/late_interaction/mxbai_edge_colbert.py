@@ -44,6 +44,9 @@ class MxbaiEdgeColbert(LateOn):
     def tokenize(self, documents: list[str], is_doc: bool = True, **kwargs: Any) -> list[Encoding]:
         return super().tokenize([document.lower() for document in documents], is_doc, **kwargs)
 
+    def _token_counts(self, texts: Iterable[str], batch_size: int = 256) -> list[int]:
+        return super()._token_counts((text.lower() for text in texts), batch_size=batch_size)
+
     def token_count(
         self,
         texts: str | Iterable[str],
