@@ -417,19 +417,34 @@ class SMVE:
         if self.center is not None:
             vectors = vectors - self.center
 
-        sums = np.zeros(self.width, dtype=np.float64)
-        counts = np.zeros(self.width, dtype=np.int64)
+        sums = counts = None
         chunk = max(1, PROJECTION_BUFFER_BYTES // (4 * self.width))
         for start in range(0, len(vectors), chunk):
             values, indices = TopKProjection.run(
                 vectors[start : start + chunk], self.anchors, self.k, self.threads
             )
-            sums += np.bincount(indices.ravel(), weights=values.ravel(), minlength=self.width)
+            sums = self._accumulate(
+                sums, np.bincount(indices.ravel(), weights=values.ravel(), minlength=self.width)
+            )
             # count only non-zero values: a token equal to the center projects to all zeros
-            counts += np.bincount(indices[values != 0], minlength=self.width)
+            counts = self._accumulate(
+                counts, np.bincount(indices[values != 0], minlength=self.width)
+            )
 
+        if sums is None or counts is None:  # all rows were padding
+            return SparseEmbedding(
+                values=np.empty(0, dtype=np.float32), indices=np.empty(0, dtype=np.intp)
+            )
         nonzero = np.flatnonzero(counts)
         pooled = sums[nonzero]
         if average_by_count:
             pooled /= counts[nonzero]
         return SparseEmbedding(values=pooled.astype(np.float32), indices=nonzero)
+
+    @staticmethod
+    def _accumulate(total: np.ndarray | None, bins: np.ndarray) -> np.ndarray:
+        # Reuse the first bincount result instead of adding it to a width-sized zero array.
+        if total is None:
+            return bins
+        total += bins
+        return total

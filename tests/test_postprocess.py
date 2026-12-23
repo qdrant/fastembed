@@ -174,6 +174,25 @@ def test_smve_matches_dense_reference(monkeypatch):
             )
 
 
+def test_smve_padding_and_chunk_boundaries(monkeypatch):
+    smve = SMVE(dim=4, width=16, k=4, threads=1)
+    padding = np.zeros((2, 4), dtype=np.float32)
+    vectors = np.tile(np.array([[1, 2, 3, 4]], dtype=np.float32), (5, 1))
+    for encode in (smve.process_query, smve.process_document):
+        empty = encode(padding)
+        assert empty.indices.size == empty.values.size == 0
+        assert empty.indices.dtype == np.intp
+        assert empty.values.dtype == np.float32
+
+        with monkeypatch.context() as patch:
+            expected = encode(vectors)
+            # Two tokens per chunk, with one left over in the third chunk.
+            patch.setattr("fastembed.postprocess.smve.PROJECTION_BUFFER_BYTES", 4 * 16 * 2)
+            result = encode(vectors)
+        np.testing.assert_array_equal(result.indices, expected.indices)
+        np.testing.assert_allclose(result.values, expected.values, rtol=1e-6)
+
+
 def test_smve_dict_round_trip():
     rng = np.random.default_rng(0)
     vectors = rng.standard_normal((20, 16)).astype(np.float32)
