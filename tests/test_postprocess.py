@@ -45,6 +45,16 @@ def test_single_input():
         assert np.allclose(fde_query[np.nonzero(fde_query)][:3], CANONICAL_QUERY_VALUES)
 
 
+@pytest.mark.parametrize("shape", [(4,), (2, 1), (2, 4, 4)])
+def test_muvera_checks_shape_before_centering(shape):
+    muvera = Muvera(dim=4, k_sim=2, dim_proj=2, r_reps=3, center=np.ones(4))
+    vectors = np.full(shape, 2.0)
+
+    for encode in (muvera.process_query, muvera.process_document):
+        with pytest.raises(AssertionError, match="Expected vectors of shape"):
+            encode(vectors)
+
+
 def test_empty_multivectors_raise_value_error():
     muvera = Muvera(dim=4, k_sim=2, dim_proj=2, r_reps=3)
     empty = np.empty((0, 4))
