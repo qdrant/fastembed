@@ -33,8 +33,16 @@ def load_safetensors(path: str | Path, mmap: bool = False) -> dict[str, NumpyArr
             read into memory, which avoids page faults and keeps no file open.
     """
     path = Path(path)
+    file_size = path.stat().st_size
+    if file_size < 8:
+        raise ValueError(f"Invalid safetensors file {path}: file is too small ({file_size} bytes)")
     with open(path, "rb") as f:
         header_size = int.from_bytes(f.read(8), "little")
+        if header_size == 0 or header_size > file_size - 8:
+            raise ValueError(
+                f"Invalid safetensors header size {header_size} in {path} "
+                f"(file size {file_size} bytes)"
+            )
         header = json.loads(f.read(header_size))
     header.pop("__metadata__", None)
     data_start = 8 + header_size
@@ -46,12 +54,22 @@ def load_safetensors(path: str | Path, mmap: bool = False) -> dict[str, NumpyArr
         dtype = info["dtype"]
         if dtype != "BF16" and dtype not in _DTYPES:
             raise ValueError(f"Unsupported safetensors dtype {dtype} for {name} in {path}")
+        if any(dim < 0 for dim in shape):
+            raise ValueError(
+                f"Invalid safetensors shape {list(shape)} for {name} in {path}: "
+                f"dimensions must be non-negative"
+            )
         item_size = 2 if dtype == "BF16" else np.dtype(_DTYPES[dtype]).itemsize
         expected_size = math.prod(shape) * item_size
         if start < 0 or end < start or end - start != expected_size:
             raise ValueError(
                 f"Invalid safetensors data offsets [{start}, {end}] for {name} in {path}: "
                 f"expected {expected_size} bytes for shape {list(shape)}"
+            )
+        if data_start + end > file_size:
+            raise ValueError(
+                f"Invalid safetensors data offsets [{start}, {end}] for {name} in {path}: "
+                f"exceeds file size {file_size} bytes"
             )
         if end == start:
             tensors[name] = np.empty(
