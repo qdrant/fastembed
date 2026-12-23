@@ -167,3 +167,45 @@ def test_download_failure_only_sleeps_between_attempts(
     assert download.call_count == retries + 1
     assert fallback.call_count == (retries if with_url_fallback else 0)
     assert sleep.call_args_list == [call(delay) for delay in delays]
+
+
+@pytest.mark.parametrize("raw_metadata", [b"{truncated", b"null", b"[]", b"\xff"])
+def test_corrupt_metadata_json_does_not_block_offline_or_online_loads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raw_metadata: bytes
+) -> None:
+    cache = tmp_path / "cache"
+    snapshot = cache / "models--qdrant--fake-onnx"
+    model_file = snapshot / "snapshots" / REVISION / "model.onnx"
+    model_file.parent.mkdir(parents=True)
+    model_bytes = b"fake-onnx-bytes"
+    model_file.write_bytes(model_bytes)
+    metadata_path = snapshot / ModelManagement.METADATA_FILE
+    metadata_path.write_bytes(raw_metadata)
+
+    monkeypatch.setattr(
+        model_management, "snapshot_download", lambda **kwargs: str(model_file.parent)
+    )
+
+    offline_result = ModelManagement.download_files_from_huggingface(
+        "qdrant/fake-onnx",
+        cache_dir=str(cache),
+        extra_patterns=["model.onnx"],
+        local_files_only=True,
+    )
+    assert offline_result == str(model_file.parent)
+
+    hub_file = RepoFile(path="model.onnx", size=len(model_bytes), oid="blob123")
+    monkeypatch.setattr(model_management, "list_repo_tree", lambda *a, **kw: [hub_file])
+    monkeypatch.setattr(
+        model_management, "model_info", lambda *a, **kw: SimpleNamespace(sha=REVISION)
+    )
+
+    online_result = ModelManagement.download_files_from_huggingface(
+        "qdrant/fake-onnx",
+        cache_dir=str(cache),
+        extra_patterns=["model.onnx"],
+        local_files_only=False,
+    )
+    assert online_result == str(model_file.parent)
+    repaired = json.loads(metadata_path.read_text())
+    assert list(repaired) == [str(Path("snapshots") / REVISION / "model.onnx")]
