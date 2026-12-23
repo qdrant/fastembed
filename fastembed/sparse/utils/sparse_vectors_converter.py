@@ -95,8 +95,14 @@ class SparseVectorConverter:
             #     "embedding": [0.1, 0.2, 0.3, 0.4]
             # }
             if embedding.word_id > 0:
-                # Known word, no need to clean
-                new_sentence_embedding[word] = embedding
+                # Known word: copy so later OOV merges never mutate the caller's object,
+                # and preserve any count/forms already collected from OOV subwords.
+                existing = new_sentence_embedding.get(word)
+                merged = copy.deepcopy(embedding)
+                if existing is not None:
+                    merged.count += existing.count
+                    merged.forms += existing.forms
+                new_sentence_embedding[word] = merged
             else:
                 # Unknown word
                 if word in self.unwanted_tokens:
@@ -224,7 +230,7 @@ class SparseVectorConverter:
             word_id = embedding.word_id
             tf = 1.0
 
-            if word_id >= 0:  # miniCOIL starts with ID 1
+            if word_id > 0:  # miniCOIL starts with ID 1; 0 is UNK
                 embedding_values = embedding.embedding
                 normalized_embedding = self.normalize_vector(embedding_values)
 
