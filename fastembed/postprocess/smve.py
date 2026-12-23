@@ -405,15 +405,16 @@ class SMVE:
             SparseEmbedding: Sparse vector with sorted indices in [0, width)
 
         Raises:
-            ValueError: If the multi-vector is empty or has the wrong dimensionality
+            ValueError: If the multi-vector is empty or contains only zero vectors, or has the
+                wrong dimensionality
         """
         vectors = np.asarray(vectors, dtype=np.float32)
         if vectors.ndim != 2 or vectors.shape[1] != self.dim:
             raise ValueError(f"Expected vectors of shape (n, {self.dim}), got {vectors.shape}")
-        if len(vectors) == 0:
-            raise ValueError("Cannot encode an empty multivector")
         # skip zero token vectors (such as padding): centered, they would count as -center
         vectors = vectors[vectors.any(axis=1)]
+        if len(vectors) == 0:
+            raise ValueError("Cannot encode an empty multivector")
         if self.center is not None:
             vectors = vectors - self.center
 
