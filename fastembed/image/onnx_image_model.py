@@ -1,18 +1,18 @@
 import contextlib
-import os
+from collections.abc import Iterable, Sequence
 from multiprocessing import get_all_start_methods
 from pathlib import Path
-from typing import Any, Iterable, Sequence, Type
+from typing import Any
 
 import numpy as np
 from PIL import Image
 
-from fastembed.image.transform.operators import Compose
-from fastembed.common.types import NumpyArray, Device
 from fastembed.common import ImageInput, OnnxProvider
 from fastembed.common.onnx_model import EmbeddingWorker, OnnxModel, OnnxOutputContext, T
 from fastembed.common.preprocessor_utils import load_preprocessor
-from fastembed.common.utils import iter_batch
+from fastembed.common.types import Device, NumpyArray
+from fastembed.common.utils import available_core_count, iter_batch
+from fastembed.image.transform.operators import Compose
 from fastembed.parallel_processor import ParallelWorkerPool
 
 # Holds type of the embedding result
@@ -22,7 +22,7 @@ class OnnxImageModel(OnnxModel[T]):
     ONNX_OUTPUT_NAMES: list[str] | None = None
 
     @classmethod
-    def _get_worker_class(cls) -> Type["ImageEmbeddingWorker[T]"]:
+    def _get_worker_class(cls) -> type["ImageEmbeddingWorker[T]"]:
         raise NotImplementedError("Subclasses must implement this method")
 
     def _post_process_onnx_output(self, output: OnnxOutputContext, **kwargs: Any) -> Iterable[T]:
@@ -81,17 +81,17 @@ class OnnxImageModel(OnnxModel[T]):
 
     def onnx_embed(self, images: list[ImageInput], **kwargs: Any) -> OnnxOutputContext:
         with contextlib.ExitStack() as stack:
+            assert self.processor is not None, "Processor is not initialized"
             image_files = [
-                stack.enter_context(Image.open(image))
+                stack.enter_context(self.processor.open_image(image))
                 if not isinstance(image, Image.Image)
                 else image
                 for image in images
             ]
-            assert self.processor is not None, "Processor is not initialized"
             encoded = np.array(self.processor(image_files))
         onnx_input = self._build_onnx_input(encoded)
         onnx_input = self._preprocess_onnx_input(onnx_input)
-        model_output = self.model.run(self.ONNX_OUTPUT_NAMES, onnx_input)  # type: ignore[union-attr]
+        model_output = self._run_model_with_shrinkage(self.ONNX_OUTPUT_NAMES, onnx_input)
         embeddings = model_output[0].reshape(len(images), -1)
         return OnnxOutputContext(model_output=embeddings)
 
@@ -110,6 +110,7 @@ class OnnxImageModel(OnnxModel[T]):
         extra_session_options: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> Iterable[T]:
+        parallel = self._resolve_parallel(parallel)
         is_small = False
 
         if isinstance(images, (str, Path, Image.Image)):
@@ -127,7 +128,7 @@ class OnnxImageModel(OnnxModel[T]):
                 yield from self._post_process_onnx_output(self.onnx_embed(batch), **kwargs)
         else:
             if parallel == 0:
-                parallel = os.cpu_count()
+                parallel = available_core_count()
 
             start_method = "forkserver" if "forkserver" in get_all_start_methods() else "spawn"
             params = {

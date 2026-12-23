@@ -1,14 +1,24 @@
+import json
 import os
 import platform
+from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
+from tokenizers.pre_tokenizers import Whitespace
 
-from fastembed.common.onnx_model import OnnxOutputContext
+from fastembed.common.onnx_model import OnnxModel, OnnxOutputContext
+from fastembed.text import onnx_text_model
 from fastembed.text.custom_text_embedding import CustomTextEmbedding
 from fastembed.text.last_token_normalized_embedding import LastTokenNormalizedEmbedding
 from fastembed.text.onnx_embedding import OnnxTextEmbedding
+from fastembed.text.static_embedding import StaticTextEmbedding
 from fastembed.text.text_embedding import TextEmbedding
 from tests.utils import delete_model_cache, is_manual_run, should_test_model
 
@@ -56,8 +66,11 @@ CANONICAL_VECTOR_VALUES = {
     "nomic-ai/nomic-embed-text-v1.5": np.array(
         [-0.15407836, -0.03053198, -3.9138033, 0.1910364, 0.13224715]
     ),
-    "nomic-ai/nomic-embed-text-v1.5-Q": np.array(
-        [0.0802303, 0.3700881, -4.3053818, 0.4431803, -0.271572]
+    # onnxruntime's avx2 int8 kernel saturates on this model's full-range int8 weights, while vnni
+    # and amx compute them exactly, ci runners come with either
+    "nomic-ai/nomic-embed-text-v1.5-Q": (
+        np.array([0.0802303, 0.3700881, -4.3053818, 0.4431803, -0.271572]),  # x86-64 avx2
+        np.array([0.12422204, 0.14779393, -3.8240886, 0.47303754, -0.14925367]),  # x86-64 vnni
     ),
     "thenlper/gte-large": np.array(
         [-0.00986551, -0.00018734, 0.00605892, -0.03289612, -0.0387564],
@@ -81,6 +94,12 @@ CANONICAL_VECTOR_VALUES = {
     "Qwen/Qwen3-Embedding-0.6B": np.array(
         [-0.01476084, 0.01723184, -0.01195498, -0.07275258, 0.00281229]
     ),
+    "papr-ai/papr-embed-code-1-0.6b": np.array(
+        [-0.02248255, 0.00631354, -0.01248240, -0.09027791, 0.01010075]
+    ),
+    "papr-ai/papr-embed-code-1-0.6b-Q": np.array(
+        [-0.02327485, 0.00676310, -0.01253125, -0.08863912, 0.01042701]
+    ),
     "Qwen/Qwen3-Embedding-0.6B-Q": np.array(
         [-0.01599521, 0.01676456, -0.01195119, -0.07132675, 0.00346729]
     ),
@@ -96,6 +115,16 @@ CANONICAL_VECTOR_VALUES = {
     "Qdrant/stella-en-400M-v5-doc-onnx": np.array(
         [0.00934642, -0.00412083, -0.0927834, -0.00382371, -0.0415402]
     ),
+    # Dynamic quantization depends on the full test batch and the ONNX Runtime kernel.
+    "Qdrant/polaris-embed-base-en-v1-Q": (
+        np.array([0.0049, -0.0048, -0.0093, 0.0408, 0.0131]),  # x86 VNNI (Sapphire Rapids)
+        np.array([0.0069, -0.0124, -0.0102, 0.0461, 0.0071]),  # x86 AVX2 (AMD Milan)
+        np.array([0.0011, -0.0087, -0.0086, 0.0449, 0.0047]),  # arm64 (Apple M5, ORT 1.32)
+        np.array([0.0056, -0.0062, -0.0092, 0.0392, 0.0095]),  # arm64 (Apple M5, ORT 1.17/1.23)
+    ),
+    "Qdrant/polaris-embed-base-en-v1": np.array(
+        [-0.00021846, -0.00524512, -0.00593744, 0.0428094, 0.01033025]
+    ),
     "minishlab/potion-base-8M": np.array(
         [-0.03432461, -0.08020256, -0.14396408, 0.08480079, 0.01958815]
     ),
@@ -107,6 +136,10 @@ CANONICAL_VECTOR_VALUES = {
     ),
 }
 
+PAPR_CODE_INSTRUCT_PREFIX = (
+    "Instruct: Given a question about coding, retrieval code or passage that can solve user's "
+    "question\nQuery:"
+)
 QWEN3_INSTRUCT_PREFIX = (
     "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:"
 )
@@ -118,6 +151,8 @@ QUERY_PREFIXES = {
     "google/embeddinggemma-300m": "task: search result | query: ",
     "Qwen/Qwen3-Embedding-0.6B": QWEN3_INSTRUCT_PREFIX,
     "Qwen/Qwen3-Embedding-0.6B-Q": QWEN3_INSTRUCT_PREFIX,
+    "papr-ai/papr-embed-code-1-0.6b": PAPR_CODE_INSTRUCT_PREFIX,
+    "papr-ai/papr-embed-code-1-0.6b-Q": PAPR_CODE_INSTRUCT_PREFIX,
 }
 CANONICAL_QUERY_VECTOR_VALUES = {
     "google/embeddinggemma-300m": np.array(
@@ -128,6 +163,12 @@ CANONICAL_QUERY_VECTOR_VALUES = {
     ),
     "Qwen/Qwen3-Embedding-0.6B-Q": np.array(
         [-0.02221339, 0.01932909, -0.00361797, -0.03888897, -0.01362813]
+    ),
+    "papr-ai/papr-embed-code-1-0.6b": np.array(
+        [-0.03278806, -0.00443351, -0.01108761, -0.10624645, 0.00046925]
+    ),
+    "papr-ai/papr-embed-code-1-0.6b-Q": np.array(
+        [-0.03447591, -0.00379669, -0.01115182, -0.10493477, 0.00018882]
     ),
 }
 
@@ -157,7 +198,7 @@ def model_cache():
     yield get_model
 
     if is_ci:
-        for name, model in cache.items():
+        for model in cache.values():
             delete_model_cache(model.model._model_dir)
     cache.clear()
 
@@ -188,9 +229,13 @@ def test_embedding(model_cache, model_name: str) -> None:
             assert embeddings.shape == (2, dim)
 
             canonical_vector = CANONICAL_VECTOR_VALUES[model_desc.model]
-            assert np.allclose(
-                embeddings[0, : canonical_vector.shape[0]], canonical_vector, atol=1e-3
-            ), model_desc.model
+            canonical_variants = (
+                canonical_vector if isinstance(canonical_vector, tuple) else (canonical_vector,)
+            )
+            prefix = embeddings[0, : canonical_variants[0].shape[0]]
+            assert any(
+                np.allclose(prefix, expected, atol=1e-3) for expected in canonical_variants
+            ), f"{model_desc.model}: {prefix}"
 
 
 def test_query_embedding(model_cache) -> None:
@@ -237,6 +282,128 @@ def test_external_data_model(model_cache) -> None:
     assert np.allclose(embedding[: canonical_vector.shape[0]], canonical_vector, atol=1e-3)
 
 
+def _record_run_options(onnx_model: OnnxModel) -> list:
+    session = onnx_model.model
+    session_run = session.run
+    calls = []
+
+    def run(output_names, input_feed, run_options=None):  # type: ignore[no-untyped-def]
+        calls.append(run_options)
+        return session_run(output_names, input_feed, run_options)
+
+    session.run = run
+    return calls
+
+
+@pytest.mark.parametrize("enable_cpu_mem_arena", [True, False])
+def test_arena_shrinkage(enable_cpu_mem_arena: bool) -> None:
+    model_name = "BAAI/bge-small-en-v1.5"
+    model = TextEmbedding(
+        model_name, providers=["CPUExecutionProvider"], enable_cpu_mem_arena=enable_cpu_mem_arena
+    )
+    assert model.model.model.get_session_options().enable_mem_pattern is False
+    run_options = model.model.run_options
+    if enable_cpu_mem_arena:
+        assert run_options is not None
+        assert run_options.get_run_config_entry("memory.enable_memory_arena_shrinkage") == "cpu:0"
+    else:
+        assert run_options is None
+    model.model._kept_arena_tokens = 0  # every run grows the arenas
+    calls = _record_run_options(model.model)
+
+    embedding = next(iter(model.embed(["hello world"])))
+    canonical_vector = CANONICAL_VECTOR_VALUES[model_name]
+    assert np.allclose(embedding[: canonical_vector.shape[0]], canonical_vector, atol=1e-3)
+    assert calls == [run_options]
+    if os.getenv("CI"):
+        delete_model_cache(model.model._model_dir)
+
+
+def test_arena_shrinkage_without_arena() -> None:
+    import onnxruntime as ort
+
+    model_name = "BAAI/bge-small-en-v1.5"
+    model = TextEmbedding(
+        model_name, providers=["CPUExecutionProvider"], enable_cpu_mem_arena=False
+    )
+    # onnxruntime rejects a shrink list naming an arena it doesn't have, as in builds without one
+    rejected = ort.RunOptions()
+    rejected.add_run_config_entry("memory.enable_memory_arena_shrinkage", "cpu:0")
+    model.model.run_options = rejected
+    model.model._kept_arena_tokens = 0
+    calls = _record_run_options(model.model)
+
+    embedding = next(iter(model.embed(["hello world"])))
+    canonical_vector = CANONICAL_VECTOR_VALUES[model_name]
+    assert np.allclose(embedding[: canonical_vector.shape[0]], canonical_vector, atol=1e-3)
+    assert calls == [rejected, None]
+    assert model.model.run_options is None
+    if os.getenv("CI"):
+        delete_model_cache(model.model._model_dir)
+
+
+def test_arena_shrinkage_once_per_window() -> None:
+    model = TextEmbedding("BAAI/bge-small-en-v1.5", providers=["CPUExecutionProvider"])
+    run_options = model.model.run_options
+    assert run_options is not None
+    model.model._kept_arena_tokens = 0
+    calls = _record_run_options(model.model)
+    pulled = 0
+
+    def documents() -> Iterator[str]:
+        nonlocal pulled
+        for _ in range(20):
+            pulled += 1
+            yield "hello world"
+
+    # at batch_size=1 a window holds 8 texts, and only the last batch of each window shrinks
+    embeddings = iter(model.embed(documents(), batch_size=1))
+    for _ in range(8):  # equal texts keep their order, so these need only the first window
+        next(embeddings)
+    # the window's last batch shrinks before the next window is read: nothing is read ahead
+    assert pulled == 8
+    assert calls == [None] * 7 + [run_options]
+    assert len(list(embeddings)) == 12
+    assert calls == ([None] * 7 + [run_options]) * 2 + [None] * 3 + [run_options]
+    if os.getenv("CI"):
+        delete_model_cache(model.model._model_dir)
+
+
+def test_arena_shrinkage_after_large_runs() -> None:
+    # no token budget, so 5 texts of 512 tokens make one batch past the 2048 kept tokens
+    model = TextEmbedding(
+        "BAAI/bge-small-en-v1.5", providers=["CPUExecutionProvider"], max_batch_tokens=0
+    )
+    run_options = model.model.run_options
+    assert run_options is not None
+    calls = _record_run_options(model.model)
+    short, long = ["hello world"] * 5, ["hello world " * 300] * 5
+
+    for documents in (short, long, short, long + short):
+        assert len(list(model.embed(documents, batch_size=5))) == len(documents)
+    # once after loading, then after the long batches, which run first in the last call's window
+    assert calls == [run_options, run_options, None, None, run_options]
+    assert model.model._grows_arenas({"input_ids": np.zeros((1, 513))})
+    assert not model.model._grows_arenas({"input_ids": np.zeros((4, 512))})
+    assert model.model._grows_arenas({"pixel_values": np.zeros((1, 3, 2, 2))})
+    if os.getenv("CI"):
+        delete_model_cache(model.model._model_dir)
+
+
+def test_arena_shrinkage_skipped_in_workers() -> None:
+    from fastembed.common.utils import define_cache_dir
+    from fastembed.text.onnx_embedding import OnnxTextEmbeddingWorker
+
+    # a parallel worker stops at the end of its call, which frees its memory anyway
+    worker = OnnxTextEmbeddingWorker("BAAI/bge-small-en-v1.5", str(define_cache_dir()))
+    assert worker.model.run_options is not None
+    calls = _record_run_options(worker.model)
+    assert len(list(worker.process([(0, ["hello world"]), (1, ["hello world"])]))) == 2
+    assert calls == [None, None]
+    if os.getenv("CI"):
+        delete_model_cache(worker.model._model_dir)
+
+
 def test_quantized_model_reports_onnxruntime_requirement(monkeypatch) -> None:
     """Old onnxruntime only implements 4-bit MatMulNBits, the error should say so."""
     monkeypatch.setattr(
@@ -256,8 +423,12 @@ def test_quantized_model_reports_onnxruntime_requirement(monkeypatch) -> None:
 
 @pytest.mark.parametrize(
     "embedding_class",
-    # custom models are covered in test_custom_models.py
-    [cls for cls in TextEmbedding.EMBEDDINGS_REGISTRY if cls is not CustomTextEmbedding],
+    # custom models are covered in test_custom_models.py, static models have no onnx output
+    [
+        cls
+        for cls in TextEmbedding.EMBEDDINGS_REGISTRY
+        if not issubclass(cls, (CustomTextEmbedding, StaticTextEmbedding))
+    ],
     ids=lambda cls: cls.__name__,
 )
 def test_post_processing_keeps_model_dtype(embedding_class) -> None:
@@ -286,6 +457,9 @@ def test_batch_embedding(model_cache, n_dims: int, model_name: str) -> None:
         embeddings = np.stack(embeddings, axis=0)
 
         assert embeddings.shape == (len(docs), n_dims)
+        # a single text skips length sorting and must match its embedding in a batch
+        single = np.stack([next(iter(model.embed(doc))) for doc in docs[:2]])
+        assert np.allclose(embeddings[:2], single, atol=1e-5)
 
 
 @pytest.mark.parametrize("n_dims,model_name", [(384, "BAAI/bge-small-en-v1.5")])
@@ -382,3 +556,59 @@ def test_mixed_length_batch_with_fixed_padding(model_cache, model_name: str, dim
 
         embeddings = np.stack(list(model.embed(["hello world", "retrieval " * 200])), axis=0)
         assert embeddings.shape == (2, dim)
+
+
+@pytest.mark.parametrize("parallel", [None, 2])
+@pytest.mark.parametrize(
+    "model_name,token_budget,expected_shapes",
+    [
+        ("google/siglip2-base-patch16-224", 128, [(2, 64), (1, 64)]),
+        ("google/siglip2-base-patch16-224", 0, [(3, 64)]),
+        ("BAAI/bge-small-en-v1.5", 4, [(2, 2), (1, 1)]),
+    ],
+)
+def test_siglip_respects_padded_batch_token_budget(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    model_name: str,
+    token_budget: int,
+    expected_shapes: list[tuple[int, int]],
+    parallel: int | None,
+) -> None:
+    vocab = {"[PAD]": 0, "[UNK]": 1, "hello": 2, "world": 3, "again": 4}
+    tokenizer = Tokenizer(WordLevel(vocab, unk_token="[UNK]"))
+    tokenizer.pre_tokenizer = Whitespace()
+    tokenizer.save(str(tmp_path / "tokenizer.json"))
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps({"model_max_length": 64, "pad_token": "[PAD]"}), encoding="utf-8"
+    )
+    model = TextEmbedding(
+        model_name,
+        cache_dir=str(tmp_path),
+        specific_model_path=str(tmp_path),
+        providers=["CPUExecutionProvider"],
+        lazy_load=True,
+        max_batch_tokens=token_budget,
+    )
+    batch_shapes = []
+
+    def run(output_names, input_feed, run_options=None):  # type: ignore[no-untyped-def]
+        input_ids = input_feed["input_ids"]
+        batch_shapes.append(input_ids.shape)
+        output = np.zeros((len(input_ids), model.embedding_size), dtype=np.float32)
+        output[np.arange(len(input_ids)), input_ids[:, 0]] = 1
+        return [output]
+
+    session = SimpleNamespace(get_inputs=lambda: [SimpleNamespace(name="input_ids")], run=run)
+    monkeypatch.setattr(model.model, "model", session, raising=False)
+    # Exercise the real parallel batch planner without starting model workers.
+    pool = Mock()
+    pool.ordered_map.side_effect = lambda batches, **_: map(model.model.onnx_embed, batches)
+    monkeypatch.setattr(onnx_text_model, "ParallelWorkerPool", Mock(return_value=pool))
+
+    documents = ["hello", "world hello", "again"]
+    assert model.token_count(documents) == 4
+    embeddings = model.embed(iter(documents), parallel=parallel)
+    assert [embedding.argmax() for embedding in embeddings] == [2, 3, 4]
+    assert pool.ordered_map.called is (parallel is not None)
+    assert batch_shapes == expected_shapes

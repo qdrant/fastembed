@@ -1,9 +1,12 @@
-from typing import Any, Iterable, Sequence, Type
+import warnings
+from collections.abc import Iterable, Sequence
+from typing import Any
 
-from fastembed.common.model_description import DenseModelDescription, ModelSource
+from fastembed.common.coreml import CoreMLMixin, requests_coreml
+from fastembed.common.model_description import CoreMLModel, DenseModelDescription, ModelSource
 from fastembed.common.onnx_model import OnnxOutputContext
-from fastembed.common.types import Device, NumpyArray, OnnxProvider
-from fastembed.common.utils import define_cache_dir, normalize
+from fastembed.common.types import Device, ModelVariantWarning, NumpyArray, OnnxProvider
+from fastembed.common.utils import define_cache_dir, first_token_pooling, normalize
 from fastembed.text.onnx_text_model import OnnxTextModel, TextEmbeddingWorker
 from fastembed.text.text_embedding_base import TextEmbeddingBase
 
@@ -22,6 +25,9 @@ supported_onnx_models: list[DenseModelDescription] = [
             _deprecated_tar_struct=True,
         ),
         model_file="model_optimized.onnx",
+        coreml=CoreMLModel(
+            sources=ModelSource(hf="BAAI/bge-base-en"), model_file="onnx/model.onnx"
+        ),
     ),
     DenseModelDescription(
         model="BAAI/bge-base-en-v1.5",
@@ -37,6 +43,9 @@ supported_onnx_models: list[DenseModelDescription] = [
             _deprecated_tar_struct=True,
         ),
         model_file="model_optimized.onnx",
+        coreml=CoreMLModel(
+            sources=ModelSource(hf="BAAI/bge-base-en-v1.5"), model_file="onnx/model.onnx"
+        ),
     ),
     DenseModelDescription(
         model="BAAI/bge-large-en-v1.5",
@@ -49,6 +58,7 @@ supported_onnx_models: list[DenseModelDescription] = [
         size_in_GB=1.20,
         sources=ModelSource(hf="Qdrant/bge-large-en-v1.5-onnx"),
         model_file="model.onnx",
+        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="BAAI/bge-small-en",
@@ -64,6 +74,9 @@ supported_onnx_models: list[DenseModelDescription] = [
             _deprecated_tar_struct=True,
         ),
         model_file="model_optimized.onnx",
+        coreml=CoreMLModel(
+            sources=ModelSource(hf="Xenova/bge-small-en"), model_file="onnx/model.onnx"
+        ),
     ),
     DenseModelDescription(
         model="BAAI/bge-small-en-v1.5",
@@ -76,6 +89,9 @@ supported_onnx_models: list[DenseModelDescription] = [
         size_in_GB=0.067,
         sources=ModelSource(hf="Qdrant/bge-small-en-v1.5-onnx-Q"),
         model_file="model_optimized.onnx",
+        coreml=CoreMLModel(
+            sources=ModelSource(hf="BAAI/bge-small-en-v1.5"), model_file="onnx/model.onnx"
+        ),
     ),
     DenseModelDescription(
         model="BAAI/bge-small-zh-v1.5",
@@ -91,6 +107,9 @@ supported_onnx_models: list[DenseModelDescription] = [
             _deprecated_tar_struct=True,
         ),
         model_file="model_optimized.onnx",
+        coreml=CoreMLModel(
+            sources=ModelSource(hf="Xenova/bge-small-zh-v1.5"), model_file="onnx/model.onnx"
+        ),
     ),
     DenseModelDescription(
         model="mixedbread-ai/mxbai-embed-large-v1",
@@ -103,6 +122,7 @@ supported_onnx_models: list[DenseModelDescription] = [
         size_in_GB=0.64,
         sources=ModelSource(hf="mixedbread-ai/mxbai-embed-large-v1"),
         model_file="onnx/model.onnx",
+        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="snowflake/snowflake-arctic-embed-xs",
@@ -115,6 +135,7 @@ supported_onnx_models: list[DenseModelDescription] = [
         size_in_GB=0.09,
         sources=ModelSource(hf="Snowflake/snowflake-arctic-embed-xs"),
         model_file="onnx/model.onnx",
+        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="snowflake/snowflake-arctic-embed-s",
@@ -127,6 +148,7 @@ supported_onnx_models: list[DenseModelDescription] = [
         size_in_GB=0.13,
         sources=ModelSource(hf="Snowflake/snowflake-arctic-embed-s"),
         model_file="onnx/model.onnx",
+        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="snowflake/snowflake-arctic-embed-m",
@@ -139,6 +161,7 @@ supported_onnx_models: list[DenseModelDescription] = [
         size_in_GB=0.43,
         sources=ModelSource(hf="Snowflake/snowflake-arctic-embed-m"),
         model_file="onnx/model.onnx",
+        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="snowflake/snowflake-arctic-embed-m-long",
@@ -163,6 +186,7 @@ supported_onnx_models: list[DenseModelDescription] = [
         size_in_GB=1.02,
         sources=ModelSource(hf="Snowflake/snowflake-arctic-embed-l"),
         model_file="onnx/model.onnx",
+        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="jinaai/jina-clip-v1",
@@ -175,19 +199,6 @@ supported_onnx_models: list[DenseModelDescription] = [
         size_in_GB=0.55,
         sources=ModelSource(hf="jinaai/jina-clip-v1"),
         model_file="onnx/text_model.onnx",
-    ),
-    DenseModelDescription(
-        model="Qdrant/constella-zero",
-        dim=1024,
-        description=(
-            "Text embeddings, Unimodal (text), English, 512 input tokens truncation, "
-            "Query-side lookup table with no transformer, embeds into the document space of "
-            "stella_en_400M_v5, Prefixes for queries/documents: not necessary, 2026 year."
-        ),
-        license="mit",
-        size_in_GB=0.03,
-        sources=ModelSource(hf="Qdrant/constella-zero"),
-        model_file="model.onnx",
     ),
     DenseModelDescription(
         model="Qdrant/stella-en-400M-v5-doc-onnx",
@@ -203,45 +214,38 @@ supported_onnx_models: list[DenseModelDescription] = [
         model_file="model.onnx",
     ),
     DenseModelDescription(
-        model="minishlab/potion-base-8M",
-        dim=256,
+        model="Qdrant/polaris-embed-base-en-v1",
+        dim=768,
         description=(
-            "Text embeddings, Unimodal (text), English, 512 input tokens truncation, "
-            "Prefixes for queries/documents: not necessary, 2024 year."
+            "Text embeddings, Unimodal (text), English, 8192 input tokens truncation, "
+            "Matryoshka embeddings (768, 512, 256 dimensions), "
+            "Prefixes for queries/documents: not necessary, 2026 year."
         ),
-        license="mit",
-        size_in_GB=0.030,
-        sources=ModelSource(hf="minishlab/potion-base-8m-onnx"),
-        model_file="model.onnx",
+        license="apache-2.0",
+        size_in_GB=0.6,
+        sources=ModelSource(hf="Qdrant/polaris-embed-base-en-v1"),
+        model_file="onnx/model.onnx",
+        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
-        model="minishlab/potion-retrieval-32M",
-        dim=512,
+        model="Qdrant/polaris-embed-base-en-v1-Q",
+        dim=768,
         description=(
-            "Text embeddings, Unimodal (text), English, 512 input tokens truncation, "
-            "Prefixes for queries/documents: not necessary, 2025 year."
+            "Text embeddings, Unimodal (text), English, 8192 input tokens truncation, "
+            "Matryoshka embeddings (768, 512, 256 dimensions), "
+            "Prefixes for queries/documents: not necessary, int8 weights, 2026 year."
         ),
-        license="mit",
-        size_in_GB=0.129,
-        sources=ModelSource(hf="minishlab/potion-retrieval-32m-onnx"),
-        model_file="model.onnx",
-    ),
-    DenseModelDescription(
-        model="minishlab/potion-multilingual-128M",
-        dim=256,
-        description=(
-            "Text embeddings, Unimodal (text), Multilingual, 512 input tokens truncation, "
-            "Prefixes for queries/documents: not necessary, 2025 year."
-        ),
-        license="mit",
-        size_in_GB=0.512,
-        sources=ModelSource(hf="minishlab/potion-multilingual-128m-onnx"),
-        model_file="model.onnx",
+        license="apache-2.0",
+        size_in_GB=0.25,
+        sources=ModelSource(hf="Qdrant/polaris-embed-base-en-v1"),
+        model_file="onnx/model_qint8.onnx",
     ),
 ]
 
 
-class OnnxTextEmbedding(TextEmbeddingBase, OnnxTextModel[NumpyArray]):
+class OnnxTextEmbedding(
+    CoreMLMixin[NumpyArray, DenseModelDescription], TextEmbeddingBase, OnnxTextModel[NumpyArray]
+):
     """Implementation of the Flag Embedding model."""
 
     @classmethod
@@ -293,6 +297,7 @@ class OnnxTextEmbedding(TextEmbeddingBase, OnnxTextModel[NumpyArray]):
         self.providers = providers
         self.lazy_load = lazy_load
         self._extra_session_options = self._select_exposed_session_options(kwargs)
+        self._max_batch_tokens = self._select_max_batch_tokens(kwargs)
         # List of device ids, that can be used for data parallel processing in workers
         self.device_ids = device_ids
         self.cuda = cuda
@@ -301,7 +306,7 @@ class OnnxTextEmbedding(TextEmbeddingBase, OnnxTextModel[NumpyArray]):
         self.device_id: int | None = None
         if device_id is not None:
             self.device_id = device_id
-        elif self.device_ids is not None:
+        elif self.device_ids:
             self.device_id = self.device_ids[0]
 
         self.model_description = self._get_model_description(model_name)
@@ -313,6 +318,7 @@ class OnnxTextEmbedding(TextEmbeddingBase, OnnxTextModel[NumpyArray]):
             local_files_only=self._local_files_only,
             specific_model_path=self._specific_model_path,
         )
+        self._init_coreml(kwargs.get("coreml_lengths"))
 
         if not self.lazy_load:
             self.load_onnx_model()
@@ -335,6 +341,7 @@ class OnnxTextEmbedding(TextEmbeddingBase, OnnxTextModel[NumpyArray]):
                 If > 1, data-parallel encoding will be used, recommended for offline encoding of large datasets.
                 If 0, use all available cores.
                 If None, don't use data-parallel processing, use default onnxruntime threading instead.
+                Ignored with CoreML, which runs in this process.
 
         Returns:
             List of embeddings, one per document
@@ -355,7 +362,7 @@ class OnnxTextEmbedding(TextEmbeddingBase, OnnxTextModel[NumpyArray]):
         )
 
     @classmethod
-    def _get_worker_class(cls) -> Type["TextEmbeddingWorker[NumpyArray]"]:
+    def _get_worker_class(cls) -> type["TextEmbeddingWorker[NumpyArray]"]:
         return OnnxTextEmbeddingWorker
 
     def _preprocess_onnx_input(
@@ -372,7 +379,7 @@ class OnnxTextEmbedding(TextEmbeddingBase, OnnxTextModel[NumpyArray]):
         embeddings = output.model_output
 
         if embeddings.ndim == 3:  # (batch_size, seq_len, embedding_dim)
-            processed_embeddings = embeddings[:, 0]
+            processed_embeddings = first_token_pooling(embeddings, output.attention_mask)
         elif embeddings.ndim == 2:  # (batch_size, embedding_dim)
             processed_embeddings = embeddings
         else:
@@ -380,6 +387,9 @@ class OnnxTextEmbedding(TextEmbeddingBase, OnnxTextModel[NumpyArray]):
         return normalize(processed_embeddings)
 
     def load_onnx_model(self) -> None:
+        if self._coreml_dir is not None:
+            self._load_coreml_model()
+            return
         self._load_onnx_model(
             model_dir=self._model_dir,
             model_file=self.model_description.model_file,
@@ -389,6 +399,36 @@ class OnnxTextEmbedding(TextEmbeddingBase, OnnxTextModel[NumpyArray]):
             device_id=self.device_id,
             extra_session_options=self._extra_session_options,
             additional_files=self.model_description.additional_files,
+        )
+        self._suggest_polaris_variant()
+
+    def _suggest_polaris_variant(self) -> None:
+        """Suggest the int8 Polaris model on the CPU and the fp32 one on the GPU."""
+        fp32, int8 = "Qdrant/polaris-embed-base-en-v1", "Qdrant/polaris-embed-base-en-v1-Q"
+        name = self.model_description.model
+        if name not in (fp32, int8):
+            return
+        assert self.model is not None
+        provider = self.model.get_providers()[0]
+        if name == fp32 and provider == "CPUExecutionProvider":
+            message = (
+                f"{fp32} is running on the CPU. {int8} is a smaller int8 version that is often "
+                "faster there."
+            )
+        elif name == int8 and provider in ("CUDAExecutionProvider", "TensorrtExecutionProvider"):
+            message = (
+                f"{int8} is running on the GPU, where its int8 operations fall back to the CPU. "
+                f"Use {fp32} instead."
+            )
+        elif name == int8 and requests_coreml(self.providers):
+            message = f"To run Polaris on CoreML, use {fp32} instead of {int8}."
+        else:
+            return
+        warnings.warn(
+            f"{message}\nTo hide this warning: "
+            'warnings.filterwarnings("ignore", category=fastembed.ModelVariantWarning)',
+            ModelVariantWarning,
+            stacklevel=5,
         )
 
     def token_count(
@@ -404,6 +444,8 @@ class OnnxTextEmbeddingWorker(TextEmbeddingWorker[NumpyArray]):
         cache_dir: str,
         **kwargs: Any,
     ) -> OnnxTextEmbedding:
+        # the main process warns, and its warning filters don't reach the workers
+        warnings.simplefilter("ignore", ModelVariantWarning)
         return OnnxTextEmbedding(
             model_name=model_name,
             cache_dir=cache_dir,

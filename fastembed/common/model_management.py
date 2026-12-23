@@ -1,18 +1,18 @@
-import os
-import time
+import contextlib
 import gzip
 import json
+import os
 import shutil
 import tarfile
 import tempfile
+import time
 import warnings
-import contextlib
 from copy import deepcopy
 from pathlib import Path, PureWindowsPath
-from typing import Any, TypeVar, Generic
+from typing import Any, Generic, TypeVar
 
 import requests
-from huggingface_hub import constants, snapshot_download, model_info, list_repo_tree
+from huggingface_hub import constants, list_repo_tree, model_info, snapshot_download
 from huggingface_hub.file_download import repo_folder_name
 from huggingface_hub.hf_api import RepoFile
 from huggingface_hub.utils import (
@@ -23,6 +23,7 @@ from huggingface_hub.utils import (
 )
 from loguru import logger
 from tqdm import tqdm
+
 from fastembed.common.model_description import BaseModelDescription
 from fastembed.common.onnx_external_data import link_external_data
 
@@ -38,11 +39,11 @@ def _hf_transport_errors() -> tuple[type[Exception], ...]:
     which is built on requests, but a TransportError in 1.x (httpx) and 2.x (httpx2).
     """
     try:
-        # huggingface_hub>=1.30 re-exports whichever of httpx and httpx2 it's built on.
+        # huggingface_hub>=1.31 re-exports whichever of httpx and httpx2 it's built on.
         from huggingface_hub.utils import httpx
     except ImportError:
         try:
-            import httpx  # huggingface_hub 1.0 to 1.29
+            import httpx  # type: ignore[import-not-found,no-redef]  # huggingface_hub 1.0 to 1.30
         except ImportError:  # huggingface_hub 0.x
             return ()
     return (httpx.TransportError,)
@@ -157,17 +158,19 @@ class ModelManagement(Generic[T]):
 
         show_progress = bool(total_size_in_bytes and show_progress)
 
-        with tqdm(
-            total=total_size_in_bytes,
-            unit="iB",
-            unit_scale=True,
-            disable=not show_progress,
-        ) as progress_bar:
-            with open(output_path, "wb") as file:
-                for chunk in response.iter_content(chunk_size=_DOWNLOAD_CHUNK_SIZE):
-                    if chunk:  # Filter out keep-alive new chunks
-                        progress_bar.update(len(chunk))
-                        file.write(chunk)
+        with (
+            tqdm(
+                total=total_size_in_bytes,
+                unit="iB",
+                unit_scale=True,
+                disable=not show_progress,
+            ) as progress_bar,
+            open(output_path, "wb") as file,
+        ):
+            for chunk in response.iter_content(chunk_size=_DOWNLOAD_CHUNK_SIZE):
+                if chunk:  # Filter out keep-alive new chunks
+                    progress_bar.update(len(chunk))
+                    file.write(chunk)
         return output_path
 
     @classmethod
@@ -260,7 +263,7 @@ class ModelManagement(Generic[T]):
                             return False
                 return True
             except (OSError, KeyError) as e:
-                logger.error(f"Error verifying files: {str(e)}")
+                logger.error(f"Error verifying files: {e!s}")
                 return False
 
         def _collect_file_metadata(
@@ -288,7 +291,7 @@ class ModelManagement(Generic[T]):
                     model_dir.mkdir(parents=True, exist_ok=True)
                 (model_dir / cls.METADATA_FILE).write_text(json.dumps(meta))
             except (OSError, ValueError) as e:
-                logger.warning(f"Error saving metadata: {str(e)}")
+                logger.warning(f"Error saving metadata: {e!s}")
 
         allow_patterns = [
             "config.json",
@@ -482,7 +485,7 @@ class ModelManagement(Generic[T]):
                 if hasattr(tarfile, "data_filter"):
                     tar.extractall(path=cache_dir, filter="data")
                 else:
-                    # No PEP 706 filter before 3.10.12, so vet the members by hand.
+                    # No PEP 706 filter before 3.11.4, so vet the members by hand.
                     members = tar.getmembers()
                     for member in members:
                         cls._validate_tar_member(member)
@@ -617,7 +620,9 @@ class ModelManagement(Generic[T]):
         return model_dir
 
     @classmethod
-    def download_model(cls, model: T, cache_dir: str, retries: int = 3, **kwargs: Any) -> Path:
+    def download_model(
+        cls, model: T, cache_dir: str, retries: int = 3, optional: bool = False, **kwargs: Any
+    ) -> Path:
         """
         Downloads a model from HuggingFace Hub or Google Cloud Storage.
 
@@ -637,6 +642,10 @@ class ModelManagement(Generic[T]):
                 ```
             cache_dir (str): The path to the cache directory.
             retries: (int): The number of times to retry (including the first attempt)
+            optional (bool): Whether the caller can do without the model, e.g. the
+                CoreML-compatible copy of one. A model that isn't cached is then downloaded
+                from HuggingFace once, with no other sources and no error logs, and a failure
+                raises a ValueError for the caller to report.
 
         Returns:
             Path: The path to the downloaded model directory.
@@ -680,10 +689,28 @@ class ModelManagement(Generic[T]):
                     return cls._link_onnx_external_data(model, resolved_path)
             except CorruptedCacheError:
                 force_download = True
-            except Exception:
+            except Exception:  # noqa: BLE001, S110
                 pass
             finally:
                 enable_progress_bars()
+
+        if optional:
+            if local_files_only or not hf_source:
+                raise ValueError(f"Could not find {hf_source or model.model} in {cache_dir}")
+            try:
+                model_dir = Path(
+                    cls.download_files_from_huggingface(
+                        hf_source,
+                        cache_dir=cache_dir,
+                        extra_patterns=extra_patterns,
+                        **({**kwargs, "force_download": True} if force_download else kwargs),
+                    )
+                )
+            except _HF_DOWNLOAD_ERRORS as error:
+                raise ValueError(f"Could not download {hf_source}: {error}") from error
+            finally:
+                enable_progress_bars()
+            return cls._link_onnx_external_data(model, model_dir)
 
         sleep = 3.0
         while retries > 0:
@@ -724,7 +751,7 @@ class ModelManagement(Generic[T]):
                         deprecated_tar_struct=model.sources.deprecated_tar_struct,
                         local_files_only=local_files_only,
                     )
-                except Exception:
+                except Exception:  # noqa: BLE001
                     if not local_files_only:
                         logger.error(f"Could not download model from url: {url_source}")
             elif model.sources.deprecated_tar_struct:
@@ -742,7 +769,7 @@ class ModelManagement(Generic[T]):
             if local_files_only:
                 logger.error("Could not find model in cache_dir")
                 break
-            else:
+            elif retries > 0:
                 logger.error(
                     f"Could not download model from either source, sleeping for {sleep} seconds, {retries} retries left."
                 )
