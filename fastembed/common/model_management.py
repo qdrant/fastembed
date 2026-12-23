@@ -3,9 +3,11 @@ import gzip
 import json
 import os
 import shutil
+import stat
 import tarfile
 import tempfile
 import time
+import uuid
 import warnings
 from copy import deepcopy
 from pathlib import Path, PureWindowsPath
@@ -208,6 +210,26 @@ class ModelManagement(Generic[T]):
             return entry.name[offset:].replace(separator, "/")
         return None
 
+    @staticmethod
+    def _load_file_metadata(metadata_path: Path) -> dict[str, dict[str, int | str]] | None:
+        # blob_id is not required: the offline check needs only the size, and the online check
+        # treats an entry without one as unverified
+        try:
+            data = json.loads(metadata_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, RecursionError) as e:
+            logger.warning(f"Error reading metadata: {e!s}")
+            return None
+        if not isinstance(data, dict) or not all(
+            isinstance(k, str)
+            and isinstance(v, dict)
+            and isinstance(v.get("size"), int)
+            and not isinstance(v.get("size"), bool)
+            for k, v in data.items()
+        ):
+            logger.warning("Invalid metadata format.")
+            return None
+        return data
+
     @classmethod
     def download_files_from_huggingface(
         cls,
@@ -286,11 +308,34 @@ class ModelManagement(Generic[T]):
             return meta
 
         def _save_file_metadata(model_dir: Path, meta: dict[str, dict[str, int | str]]) -> None:
+            tmp_path: Path | None = None
+            dest_path = model_dir / cls.METADATA_FILE
             try:
                 if not model_dir.exists():
                     model_dir.mkdir(parents=True, exist_ok=True)
-                (model_dir / cls.METADATA_FILE).write_text(json.dumps(meta))
+                candidate = model_dir / f".files_metadata.{uuid.uuid4().hex}.tmp"
+                dest_mode = None
+                if os.name != "nt" and dest_path.exists():
+                    dest_mode = stat.S_IMODE(dest_path.stat().st_mode)
+                create_mode = 0o666 if dest_mode is None else dest_mode
+                # not tempfile, which always creates files as 0600: here the OS applies the umask
+                with open(
+                    candidate,
+                    "x",
+                    encoding="utf-8",
+                    opener=lambda path, flags: os.open(path, flags, create_mode),
+                ) as tmp_file:
+                    tmp_path = candidate
+                    json.dump(meta, tmp_file)
+                if dest_mode is not None:
+                    os.chmod(tmp_path, dest_mode)
+                os.replace(tmp_path, dest_path)
             except (OSError, ValueError) as e:
+                if tmp_path is not None:
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
                 logger.warning(f"Error saving metadata: {e!s}")
 
         allow_patterns = [
@@ -330,8 +375,10 @@ class ModelManagement(Generic[T]):
                 )
                 metadata_file = snapshot_dir / cls.METADATA_FILE
                 if metadata_file.exists():
-                    metadata = json.loads(metadata_file.read_text())
-                    if not _verify_files_from_metadata(snapshot_dir, metadata, repo_files=[]):
+                    metadata = cls._load_file_metadata(metadata_file)
+                    if metadata is not None and not _verify_files_from_metadata(
+                        snapshot_dir, metadata, repo_files=[]
+                    ):
                         # A size mismatch on one of this model's own files (its weights, or
                         # whatever else its description lists) means loading would later fail
                         # with a cryptic error, so the snapshot is not offered at all. A
@@ -407,16 +454,17 @@ class ModelManagement(Generic[T]):
 
         # a forced download re-fetches every file, so show progress and re-collect the metadata
         if not kwargs.get("force_download") and snapshot_dir.exists() and metadata_file.exists():
-            metadata = json.loads(metadata_file.read_text())
-            # metadata lacking a requested file, e.g. a new model_file, can't vouch for it
-            requested_files = {f.path for f in repo_files if f.path in allow_patterns}
-            stored_files = {_repo_relative_path(Path(rel_path)) for rel_path in metadata}
-            # empty metadata lists no files, so it can't vouch for the cached ones
-            verified_metadata = (
-                bool(metadata)
-                and requested_files.issubset(stored_files)
-                and _verify_files_from_metadata(snapshot_dir, metadata, repo_files)
-            )
+            metadata = cls._load_file_metadata(metadata_file)
+            if metadata is not None:
+                # metadata lacking a requested file, e.g. a new model_file, can't vouch for it
+                requested_files = {f.path for f in repo_files if f.path in allow_patterns}
+                stored_files = {_repo_relative_path(Path(rel_path)) for rel_path in metadata}
+                # empty metadata lists no files, so it can't vouch for the cached ones
+                verified_metadata = (
+                    bool(metadata)
+                    and requested_files.issubset(stored_files)
+                    and _verify_files_from_metadata(snapshot_dir, metadata, repo_files)
+                )
 
         if verified_metadata:
             disable_progress_bars()
@@ -442,7 +490,7 @@ class ModelManagement(Generic[T]):
                 snapshot_dir, metadata, repo_files=[]
             )  # offline verification
             if not download_successful:
-                raise ValueError(
+                raise CorruptedCacheError(
                     "Files have been corrupted during downloading process. "
                     "Please check your internet connection and try again."
                 )
@@ -683,14 +731,55 @@ class ModelManagement(Generic[T]):
                         **cache_kwargs,
                     )
                 )
-                if (resolved_path / model.model_file).exists() and all(
+                probe_dirs = [
+                    (
+                        Path(cache_dir) / repo_folder_name(repo_id=hf_source, repo_type="model")
+                    ).resolve()
+                ]
+                legacy_source = cls._find_legacy_cased_source(cache_dir, hf_source)
+                if legacy_source is not None:
+                    probe_dirs.append(
+                        (
+                            Path(cache_dir)
+                            / repo_folder_name(repo_id=legacy_source, repo_type="model")
+                        ).resolve()
+                    )
+                resolved_probe_path = resolved_path.resolve()
+                matched_dir = next(
+                    (
+                        d
+                        for d in probe_dirs
+                        if resolved_probe_path == d or d in resolved_probe_path.parents
+                    ),
+                    None,  # e.g. a local_dir, which the cache metadata says nothing about
+                )
+                if (
+                    not local_files_only
+                    and matched_dir is not None
+                    and (matched_dir / cls.METADATA_FILE).exists()
+                    and cls._load_file_metadata(matched_dir / cls.METADATA_FILE) is None
+                ):
+                    force_download = True
+                elif (resolved_path / model.model_file).exists() and all(
                     (resolved_path / file).exists() for file in extra_patterns
                 ):
                     return cls._link_onnx_external_data(model, resolved_path)
             except CorruptedCacheError:
                 force_download = True
-            except Exception:  # noqa: BLE001, S110
-                pass
+            except Exception:  # noqa: BLE001
+                # unreadable metadata can't vouch for whatever is on disk, so re-fetch it. An
+                # invalid repo id or an inaccessible cache is left to the download below.
+                with contextlib.suppress(OSError, ValueError):
+                    metadata_file = (
+                        Path(cache_dir)
+                        / repo_folder_name(repo_id=hf_source, repo_type="model")
+                        / cls.METADATA_FILE
+                    )
+                    force_download = (
+                        not local_files_only
+                        and metadata_file.exists()
+                        and cls._load_file_metadata(metadata_file) is None
+                    )
             finally:
                 enable_progress_bars()
 
@@ -722,7 +811,8 @@ class ModelManagement(Generic[T]):
                 # Merged into kwargs so a caller-supplied force_download can't raise a
                 # duplicate keyword error. Cleared straight away: force_download deletes the
                 # partially fetched `.incomplete` file, so leaving it on would make every
-                # retry restart a large download from zero instead of resuming it.
+                # retry restart a large download from zero instead of resuming it. A retry that
+                # finds a file of the wrong size turns it back on.
                 attempt_kwargs = {**kwargs, "force_download": True} if force_download else kwargs
                 force_download = False
                 try:
@@ -736,6 +826,7 @@ class ModelManagement(Generic[T]):
                     )
                     return cls._link_onnx_external_data(model, model_dir)
                 except _HF_DOWNLOAD_ERRORS as e:
+                    force_download = isinstance(e, CorruptedCacheError)
                     logger.error(
                         f"Could not download model from HuggingFace: {e} "
                         "Falling back to other sources."
