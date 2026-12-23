@@ -1,11 +1,15 @@
 import json
 import sys
-from typing import Any, Iterator
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 from tokenizers import AddedToken, Tokenizer
 
+from fastembed.common._tokenizers_compat import CompatTokenizer, wrap_tokenizer
 from fastembed.image.transform.operators import Compose
+
+ADDED_TOKEN_FIELDS = ("content", "single_word", "lstrip", "rstrip", "normalized")
 
 
 def load_special_tokens(model_dir: Path) -> dict[str, Any]:
@@ -14,7 +18,7 @@ def load_special_tokens(model_dir: Path) -> dict[str, Any]:
     if not tokens_map_path.exists():
         return {}
 
-    with open(str(tokens_map_path)) as tokens_map_file:
+    with open(str(tokens_map_path), encoding="utf-8") as tokens_map_file:
         tokens_map = json.load(tokens_map_file)
 
     return tokens_map
@@ -71,7 +75,7 @@ def _resolve_max_context(tokenizer_config: dict[str, Any], model_dir: Path) -> i
     return min(candidates)
 
 
-def load_tokenizer(model_dir: Path) -> tuple[Tokenizer, dict[str, int]]:
+def load_tokenizer(model_dir: Path) -> tuple[CompatTokenizer, dict[str, int]]:
     tokenizer_path = model_dir / "tokenizer.json"
     if not tokenizer_path.exists():
         raise ValueError(f"Could not find tokenizer.json in {model_dir}")
@@ -84,17 +88,17 @@ def load_tokenizer(model_dir: Path) -> tuple[Tokenizer, dict[str, int]]:
     config_path = model_dir / "config.json"
     config: dict[str, Any] = {}
     if config_path.exists():
-        with open(str(config_path)) as config_file:
+        with open(str(config_path), encoding="utf-8") as config_file:
             config = json.load(config_file)
 
-    with open(str(tokenizer_config_path)) as tokenizer_config_file:
+    with open(str(tokenizer_config_path), encoding="utf-8") as tokenizer_config_file:
         tokenizer_config = json.load(tokenizer_config_file)
 
     max_context = _resolve_max_context(tokenizer_config, model_dir)
 
     tokens_map = load_special_tokens(model_dir)
 
-    tokenizer = Tokenizer.from_file(str(tokenizer_path))
+    tokenizer = wrap_tokenizer(Tokenizer.from_file(str(tokenizer_path)))
     # enable_truncation resets the direction to right unless it is passed. The direction is
     # resolved as in transformers: tokenizer_config.json, then tokenizer.json, then right.
     truncation = tokenizer.truncation or {}
@@ -109,7 +113,10 @@ def load_tokenizer(model_dir: Path) -> tuple[Tokenizer, dict[str, int]]:
         if isinstance(token, str):
             tokenizer.add_special_tokens([token])
         elif isinstance(token, dict):
-            tokenizer.add_special_tokens([AddedToken(**token)])
+            # tokenizers 1.x rejects unknown keys and sets the default of `normalized` from
+            # `special` right here, not when the token is added
+            fields = {key: token[key] for key in ADDED_TOKEN_FIELDS if key in token}
+            tokenizer.add_special_tokens([AddedToken(**fields, special=True)])
 
     # Padding is always normalized to batch-longest. A serialized fixed length shorter than the
     # truncation limit leaves longer encodings untouched, which produces ragged batches, and a
@@ -119,6 +126,8 @@ def load_tokenizer(model_dir: Path) -> tuple[Tokenizer, dict[str, int]]:
     # and set it only in the config.
     padding = tokenizer.padding or {}
     pad_token = padding.get("pad_token") or tokenizer_config.get("pad_token")
+    if isinstance(pad_token, dict):
+        pad_token = pad_token.get("content")
     if pad_token is None:
         raise ValueError(f"Could not find a pad token for {model_dir}")
 
@@ -153,7 +162,7 @@ def load_preprocessor(model_dir: Path) -> Compose:
     if not preprocessor_config_path.exists():
         raise ValueError(f"Could not find preprocessor_config.json in {model_dir}")
 
-    with open(str(preprocessor_config_path)) as preprocessor_config_file:
+    with open(str(preprocessor_config_path), encoding="utf-8") as preprocessor_config_file:
         preprocessor_config = json.load(preprocessor_config_file)
         transforms = Compose.from_config(preprocessor_config)
     return transforms
