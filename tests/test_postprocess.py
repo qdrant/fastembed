@@ -56,6 +56,15 @@ def test_empty_multivectors_raise_value_error():
         muvera.process_query(empty)
 
 
+@pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
+@pytest.mark.parametrize("encoder", [Muvera(dim=4, dim_proj=2), SMVE(dim=4, width=8, k=2)])
+def test_nonfinite_token_vectors(value, encoder):
+    vectors = np.array([[1.0, 2.0, 3.0, 4.0], [value, 4.0, 5.0, 6.0]])
+    for encode in (encoder.process_document, encoder.process_query):
+        with pytest.raises(ValueError, match="finite"):
+            encode(vectors)
+
+
 def test_muvera_fills_from_nearest_occupied_cluster():
     muvera = Muvera(dim=2, k_sim=2, dim_proj=2, r_reps=1)
     muvera.simhash_projections[0].get_cluster_ids = lambda vectors: np.array([0, 3])
