@@ -53,9 +53,7 @@ class IfSplade(SparseTextEmbeddingBase, OnnxTextModel[SparseEmbedding]):
 
         # Mask out the padding in place, then max-pool token logits over the sequence
         logits = output.model_output
-        np.multiply(
-            logits, np.expand_dims(output.attention_mask, axis=-1).astype(logits.dtype), out=logits
-        )
+        logits[output.attention_mask == 0] = 0
         # v3 models of the opensearch-neural-sparse family use a double log activation,
         # log(1 + log(1 + relu(x))), to increase sparsity of document embeddings
         scores = np.log1p(np.log1p(np.maximum(np.max(logits, axis=1), 0)))

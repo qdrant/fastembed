@@ -5,8 +5,11 @@ import numpy as np
 import onnxruntime as ort
 import pytest
 
+from fastembed.common.onnx_model import OnnxOutputContext
 from fastembed.sparse.bm25 import Bm25
+from fastembed.sparse.if_splade import IfSplade
 from fastembed.sparse.sparse_text_embedding import SparseTextEmbedding
+from fastembed.sparse.splade_pp import SpladePP
 from tests.utils import delete_model_cache, is_manual_run, should_test_model
 
 CANONICAL_COLUMN_VALUES = {
@@ -502,3 +505,18 @@ def test_token_count(model_cache, model_name) -> None:
         doc_token_count = model.token_count(documents)
         assert first_doc_token_count + second_doc_token_count == doc_token_count
         assert doc_token_count == model.token_count(documents, batch_size=1)
+
+
+@pytest.mark.parametrize("model_cls", [SpladePP, IfSplade])
+def test_splade_ignores_nonfinite_padding(model_cls) -> None:
+    model = model_cls.__new__(model_cls)
+    if isinstance(model, IfSplade):
+        model.special_tokens_ids = set()
+
+    output = OnnxOutputContext(
+        model_output=np.array([[[2, -1], [np.nan, np.inf]], [[2, -1], [0, 0]]], dtype=np.float32),
+        attention_mask=np.array([[1, 0], [1, 1]], dtype=np.int64),
+    )
+    padded, reference = model._post_process_onnx_output(output)
+    np.testing.assert_array_equal(padded.indices, [0])
+    np.testing.assert_array_equal(padded.values, reference.values)
