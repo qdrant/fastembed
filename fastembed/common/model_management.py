@@ -238,28 +238,34 @@ class ModelManagement(Generic[T]):
                 return "/".join(parts[2:])
             return relative_path.as_posix()
 
+        def _metadata_path(key: str) -> Path:
+            # Keys are written with "/" on every OS, but earlier versions used the OS
+            # separator, so a cache filled on Windows can list `snapshots\<rev>\model.onnx`.
+            # On Linux (WSL, a mounted Docker volume) that is one file name, which never
+            # exists. Repo paths always use "/", so "\" is read as a separator as well, as
+            # huggingface_hub's own `_normalize_separators` does.
+            return Path(key.replace("\\", "/"))
+
         def _verify_files_from_metadata(
             model_dir: Path, stored_metadata: dict[str, Any], repo_files: list[RepoFile]
         ) -> bool:
             try:
                 for rel_path, meta in stored_metadata.items():
-                    file_path = model_dir / rel_path
+                    file_path = model_dir / _metadata_path(rel_path)
 
-                    if not file_path.exists():
+                    # a file cut short on disk fails both checks: metadata that still
+                    # matches the hub says nothing about the bytes actually cached
+                    if not file_path.exists() or file_path.stat().st_size != meta["size"]:
                         return False
 
                     if repo_files:  # online verification
-                        repo_path = _repo_relative_path(Path(rel_path))
+                        repo_path = _repo_relative_path(_metadata_path(rel_path))
                         file_info = next((f for f in repo_files if f.path == repo_path), None)
                         if (
                             not file_info
                             or file_info.size != meta["size"]
                             or file_info.blob_id != meta["blob_id"]
                         ):
-                            return False
-
-                    else:  # offline verification
-                        if file_path.stat().st_size != meta["size"]:
                             return False
                 return True
             except (OSError, KeyError) as e:
@@ -279,7 +285,7 @@ class ModelManagement(Generic[T]):
                     relative_path = file_path.relative_to(model_dir)
                     repo_file = file_info_map.get(_repo_relative_path(relative_path))
                     if repo_file:
-                        meta[str(relative_path)] = {
+                        meta[relative_path.as_posix()] = {
                             "size": repo_file.size,
                             "blob_id": repo_file.blob_id,
                         }
@@ -339,9 +345,10 @@ class ModelManagement(Generic[T]):
                         # loading, preserving the previous behavior.
                         model_files = set(extra_patterns)
                         model_file_corrupt = any(
-                            _repo_relative_path(Path(rel_path)) in model_files
-                            and (snapshot_dir / rel_path).is_file()
-                            and (snapshot_dir / rel_path).stat().st_size != meta["size"]
+                            _repo_relative_path(_metadata_path(rel_path)) in model_files
+                            and (snapshot_dir / _metadata_path(rel_path)).is_file()
+                            and (snapshot_dir / _metadata_path(rel_path)).stat().st_size
+                            != meta["size"]
                             for rel_path, meta in metadata.items()
                         )
                         if model_file_corrupt:
@@ -410,7 +417,7 @@ class ModelManagement(Generic[T]):
             metadata = json.loads(metadata_file.read_text())
             # metadata lacking a requested file, e.g. a new model_file, can't vouch for it
             requested_files = {f.path for f in repo_files if f.path in allow_patterns}
-            stored_files = {_repo_relative_path(Path(rel_path)) for rel_path in metadata}
+            stored_files = {_repo_relative_path(_metadata_path(rel_path)) for rel_path in metadata}
             # empty metadata lists no files, so it can't vouch for the cached ones
             verified_metadata = (
                 bool(metadata)

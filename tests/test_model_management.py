@@ -70,6 +70,81 @@ def test_offline_probe_raises_when_subdir_model_file_is_corrupt(tmp_path: Path) 
         )
 
 
+WINDOWS_KEY = f"snapshots\\{REVISION}\\onnx\\model.onnx"
+POSIX_KEY = f"snapshots/{REVISION}/onnx/model.onnx"
+
+
+def test_offline_probe_raises_when_windows_written_model_file_is_corrupt(tmp_path: Path) -> None:
+    # Earlier versions wrote metadata keys with the OS separator, so a cache filled
+    # on Windows lists "snapshots\\<rev>\\onnx\\model.onnx". Read on Linux, that key must
+    # still name the file, or a truncated model slips past the check.
+    cache = tmp_path / "cache"
+    snapshot = _seed_cache(cache, files={POSIX_KEY: b"x" * 10}, metadata={})
+    (snapshot / ModelManagement.METADATA_FILE).write_text(
+        json.dumps({WINDOWS_KEY: {"size": 999_999, "blob_id": "deadbeef"}})
+    )
+
+    with pytest.raises(ValueError, match="corrupt"):
+        ModelManagement.download_files_from_huggingface(
+            "qdrant/fake-onnx",
+            cache_dir=str(cache),
+            extra_patterns=["onnx/model.onnx"],
+            local_files_only=True,
+        )
+
+
+def test_offline_probe_accepts_intact_windows_written_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = tmp_path / "cache"
+    snapshot = _seed_cache(cache, files={POSIX_KEY: b"x" * 10}, metadata={})
+    (snapshot / ModelManagement.METADATA_FILE).write_text(
+        json.dumps({WINDOWS_KEY: {"size": 10, "blob_id": "modelblob"}})
+    )
+    warning = Mock()
+    monkeypatch.setattr(model_management.logger, "warning", warning)
+    monkeypatch.setattr(model_management, "snapshot_download", lambda **kwargs: str(snapshot))
+
+    result = ModelManagement.download_files_from_huggingface(
+        "qdrant/fake-onnx",
+        cache_dir=str(cache),
+        extra_patterns=["onnx/model.onnx"],
+        local_files_only=True,
+    )
+
+    assert result == str(snapshot)
+    # the file matches its recorded size: no "sizes do not match" warning on any OS
+    warning.assert_not_called()
+
+
+def test_online_check_rejects_a_truncated_file_whose_metadata_matches_the_hub(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The metadata agrees with the hub, but the cached file was cut short. Comparing
+    # metadata with the hub alone would vouch for it and skip the post-download check.
+    cache = tmp_path / "cache"
+    snapshot = _seed_cache(cache, files={POSIX_KEY: b"x" * 10}, metadata={})
+    (snapshot / ModelManagement.METADATA_FILE).write_text(
+        json.dumps({WINDOWS_KEY: {"size": 999_999, "blob_id": "modelblob"}})
+    )
+    hub_file = RepoFile(path="onnx/model.onnx", size=999_999, oid="modelblob")
+    monkeypatch.setattr(model_management, "list_repo_tree", lambda *a, **kw: [hub_file])
+    monkeypatch.setattr(
+        model_management, "model_info", lambda *a, **kw: SimpleNamespace(sha=REVISION)
+    )
+    # the hub's cache check is existence-only, so it hands back the truncated file
+    monkeypatch.setattr(
+        model_management,
+        "snapshot_download",
+        lambda **kwargs: str(snapshot / "snapshots" / REVISION),
+    )
+
+    with pytest.raises(ValueError, match="corrupted"):
+        ModelManagement.download_files_from_huggingface(
+            "qdrant/fake-onnx", cache_dir=str(cache), extra_patterns=["onnx/model.onnx"]
+        )
+
+
 def test_offline_probe_tolerates_auxiliary_file_drift(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -126,9 +201,10 @@ def test_online_download_ignores_older_cached_snapshot(
     )
 
     assert result == str(repo_dir / "snapshots" / "new")
-    # the size check ran on the new file, and only on it (keys use the OS path separator)
+    # the size check ran on the new file, and only on it. Keys use "/" on every OS, so a
+    # cache written on Windows can be read on Linux (WSL, a mounted Docker volume).
     metadata = json.loads((repo_dir / ModelManagement.METADATA_FILE).read_text())
-    assert list(metadata) == [str(Path("snapshots/new/tokenizer.json"))]
+    assert list(metadata) == ["snapshots/new/tokenizer.json"]
 
 
 @pytest.mark.parametrize("retries,delays", [(1, []), (3, [3.0, 9.0])])
