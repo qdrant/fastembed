@@ -182,14 +182,17 @@ def resize_longest_edge(
         new_height = max_size
         new_width = int(new_height * aspect_ratio)
 
+    # A very narrow image can round down to zero along its shorter edge.
+    new_width = max(1, new_width)
+    new_height = max(1, new_height)
+
     # Ensure even dimensions
     if new_height % 2 != 0:
         new_height += 1
     if new_width % 2 != 0:
         new_width += 1
 
-    # A very narrow image can round down to zero along its shorter edge.
-    return image.resize((max(1, new_width), max(1, new_height)), resample)
+    return image.resize((new_width, new_height), resample)
 
 
 def crop_ndarray(
