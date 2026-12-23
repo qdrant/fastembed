@@ -5,7 +5,7 @@ import numpy as np
 import onnxruntime as ort
 import pytest
 
-from fastembed.sparse.bm25 import Bm25
+from fastembed.sparse.bm25 import Bm25, _is_finite
 from fastembed.sparse.sparse_text_embedding import SparseTextEmbedding
 from tests.utils import delete_model_cache, is_manual_run, should_test_model
 
@@ -395,6 +395,39 @@ def test_unsupported_language_requires_custom_or_disabled_stemmer() -> None:
 def test_custom_and_disabled_stemmer_are_mutually_exclusive() -> None:
     with pytest.raises(ValueError, match="stemmer cannot be supplied with disable_stemmer=True"):
         Bm25("Qdrant/bm25", stemmer=_PolishStemmer(), disable_stemmer=True)
+
+
+@pytest.mark.parametrize(
+    "kwargs,match",
+    [
+        ({"k": -1}, "k must be finite and non-negative"),
+        ({"k": float("nan")}, "k must be finite and non-negative"),
+        ({"k": float("inf")}, "k must be finite and non-negative"),
+        ({"k": -(10**309)}, "k must be finite and non-negative"),
+        ({"b": -0.1}, "b must be finite and between 0 and 1"),
+        ({"b": 1.1}, "b must be finite and between 0 and 1"),
+        ({"b": float("nan")}, "b must be finite and between 0 and 1"),
+        ({"b": float("inf")}, "b must be finite and between 0 and 1"),
+        ({"b": 10**309}, "b must be finite and between 0 and 1"),
+        ({"token_max_length": 0}, "token_max_length must be at least 1"),
+        ({"token_max_length": -5}, "token_max_length must be at least 1"),
+        ({"token_max_length": float("nan")}, "token_max_length must be at least 1"),
+    ],
+)
+def test_bm25_rejects_out_of_range_parameters(kwargs: dict, match: str) -> None:
+    # Validation happens before any model download, so no cache is needed.
+    with pytest.raises(ValueError, match=match):
+        Bm25("Qdrant/bm25", **kwargs)
+
+
+@pytest.mark.skipif(
+    np.finfo(np.longdouble).max <= np.finfo(float).max,
+    reason="np.longdouble is not extended precision on this platform",
+)
+def test_is_finite_preserves_extended_precision() -> None:
+    assert _is_finite(np.longdouble("1e400"))
+    assert not _is_finite(np.longdouble("inf"))
+    assert not _is_finite(np.longdouble("nan"))
 
 
 def test_parallel_matches_serial() -> None:
