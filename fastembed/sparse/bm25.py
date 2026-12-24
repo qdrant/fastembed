@@ -378,7 +378,7 @@ class Bm25(SparseTextEmbeddingBase):
                 list({self.compute_token_id(token) for token in stemmed_tokens}),
                 dtype=np.int64,
             )
-            values = np.ones_like(token_ids)
+            values = np.ones_like(token_ids, dtype=np.float64)
             yield SparseEmbedding(indices=token_ids, values=values)
 
     @classmethod
