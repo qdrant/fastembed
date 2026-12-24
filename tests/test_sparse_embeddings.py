@@ -364,6 +364,18 @@ def test_custom_stemmer_applies_to_documents_and_queries() -> None:
     }
 
 
+def test_bm25_query_embed_returns_float_values() -> None:
+    model = Bm25("Qdrant/bm25", disable_stemmer=True, stopwords=set())
+
+    non_empty = next(iter(model.query_embed("hello world")))
+    empty = next(iter(model.query_embed("")))
+
+    assert non_empty.values.dtype == np.float64
+    assert empty.values.dtype == np.float64
+    assert non_empty.values.tolist() == [1.0, 1.0]
+    assert empty.values.tolist() == []
+
+
 @pytest.mark.parametrize(
     "disable_stemmer,stopwords,expected",
     [
