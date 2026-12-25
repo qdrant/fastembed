@@ -22,7 +22,7 @@ from fastembed.sparse.sparse_embedding_base import (
     SparseEmbedding,
     SparseTextEmbeddingBase,
 )
-from fastembed.sparse.utils.tokenizer import SimpleTokenizer, lowercase
+from fastembed.sparse.utils.tokenizer import SimpleTokenizer, lowercase, normalize_text
 
 
 class Stemmer(Protocol):
@@ -313,13 +313,16 @@ class Bm25(SparseTextEmbeddingBase):
 
         return self.stemmer.stem_word(lower_token) if self.stemmer is not None else lower_token
 
+    def _preprocess_text(self, text: str) -> str:
+        return remove_non_alphanumeric(normalize_text(text, self.language))
+
     def raw_embed(
         self,
         documents: list[str],
     ) -> list[SparseEmbedding]:
         embeddings: list[SparseEmbedding] = []
         for document in documents:
-            document = remove_non_alphanumeric(document)
+            document = self._preprocess_text(document)
             tokens = self.tokenizer.tokenize(document, self.language)
             stemmed_tokens = self._stem(tokens)
             token_id2value = self._term_frequency(stemmed_tokens)
@@ -330,7 +333,7 @@ class Bm25(SparseTextEmbeddingBase):
         token_num = 0
         texts = [texts] if isinstance(texts, str) else texts
         for text in texts:
-            document = remove_non_alphanumeric(text)
+            document = self._preprocess_text(text)
             tokens = self.tokenizer.tokenize(document, self.language)
             token_num += len(tokens)
         return token_num
@@ -371,7 +374,7 @@ class Bm25(SparseTextEmbeddingBase):
             query = [query]
 
         for text in query:
-            text = remove_non_alphanumeric(text)
+            text = self._preprocess_text(text)
             tokens = self.tokenizer.tokenize(text, self.language)
             stemmed_tokens = self._stem(tokens)
             token_ids = np.array(

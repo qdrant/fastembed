@@ -1,16 +1,24 @@
 # This code is a modified copy of the `NLTKWordTokenizer` class from `NLTK` library.
 
 import re
+import unicodedata
 from typing import ClassVar
 
 # Python maps "İ" to "i" + U+0307 and "I" to "i"; Turkish needs "İ" -> "i" and "I" -> "ı".
 _TURKISH_CASE_TRANSLATION = str.maketrans({"İ": "i", "I": "ı"})
 
 
+def normalize_text(text: str, language: str | None = None) -> str:
+    """Normalize text before tokenization; Turkish uses NFC so decomposed dotted I matches composed İ."""
+    if language == "turkish":
+        text = unicodedata.normalize("NFC", text).replace("i\u0307", "i")
+    return text
+
+
 def lowercase(text: str, language: str | None = None) -> str:
     """Lowercase ``text``, applying Turkish casing rules when ``language`` is ``"turkish"``."""
     if language == "turkish":
-        text = text.translate(_TURKISH_CASE_TRANSLATION)
+        text = normalize_text(text, language).translate(_TURKISH_CASE_TRANSLATION)
     return text.lower()
 
 

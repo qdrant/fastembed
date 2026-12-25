@@ -318,6 +318,8 @@ def test_stem_cache_skips_overlong_tokens() -> None:
     ("text", "expected"),
     [
         ("İstanbul", ["istanbul"]),
+        ("I\u0307stanbul", ["istanbul"]),
+        ("i\u0307stanbul", ["istanbul"]),
         ("Isparta", ["ısparta"]),
         ("IŞIK", ["ışık"]),
         ("İçin", ["için"]),
@@ -341,13 +343,20 @@ def test_bm25_turkish_case_matches_documents_and_queries(tmp_path) -> None:
         specific_model_path=str(tmp_path),
     )
 
-    for document, query in [("İstanbul", "istanbul"), ("Isparta", "ısparta"), ("IŞIK", "ışık")]:
+    for document, query in [
+        ("İstanbul", "istanbul"),
+        ("I\u0307stanbul", "İstanbul"),
+        ("i\u0307stanbul", "istanbul"),
+        ("Isparta", "ısparta"),
+        ("IŞIK", "ışık"),
+    ]:
         document_embedding = next(iter(model.embed(document)))
         query_embedding = next(iter(model.query_embed(query)))
         assert set(document_embedding.indices) & set(query_embedding.indices)
 
     assert len(next(iter(model.embed("İçin"))).indices) == 0
     assert model.token_count("İstanbul") == 1
+    assert model.token_count("I\u0307stanbul") == 1
     assert model.model._stem(["İstanbul", "IŞIK"]) == model.model._stem(["istanbul", "ışık"])
 
 
