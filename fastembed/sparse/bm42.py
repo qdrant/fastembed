@@ -357,7 +357,7 @@ class Bm42(SparseTextEmbeddingBase, OnnxTextModel[SparseEmbedding]):
 
         for text in query:
             encoded = self.tokenizer.encode(text)
-            tokens = [self.tokenizer.id_to_token(idx) or "" for idx in encoded.ids]
+            tokens = [self.invert_vocab.get(idx, "") for idx in encoded.ids]
             document_tokens_with_ids = enumerate(tokens)
             reconstructed = self._reconstruct_bpe(document_tokens_with_ids)
             filtered = self._filter_pair_tokens(reconstructed)
