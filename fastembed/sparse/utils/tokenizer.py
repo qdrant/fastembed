@@ -3,12 +3,22 @@
 import re
 from typing import ClassVar
 
+# Python maps "İ" to "i" + U+0307 and "I" to "i"; Turkish needs "İ" -> "i" and "I" -> "ı".
+_TURKISH_CASE_TRANSLATION = str.maketrans({"İ": "i", "I": "ı"})
+
+
+def lowercase(text: str, language: str | None = None) -> str:
+    """Lowercase ``text``, applying Turkish casing rules when ``language`` is ``"turkish"``."""
+    if language == "turkish":
+        text = text.translate(_TURKISH_CASE_TRANSLATION)
+    return text.lower()
+
 
 class SimpleTokenizer:
     @staticmethod
-    def tokenize(text: str) -> list[str]:
+    def tokenize(text: str, language: str | None = None) -> list[str]:
         # the runs of word characters, as splitting after replacing every other character with a space
-        return re.findall(r"\w+", text.lower())
+        return re.findall(r"\w+", lowercase(text, language))
 
 
 class WordTokenizer:

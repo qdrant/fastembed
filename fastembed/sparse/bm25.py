@@ -22,7 +22,7 @@ from fastembed.sparse.sparse_embedding_base import (
     SparseEmbedding,
     SparseTextEmbeddingBase,
 )
-from fastembed.sparse.utils.tokenizer import SimpleTokenizer
+from fastembed.sparse.utils.tokenizer import SimpleTokenizer, lowercase
 
 
 class Stemmer(Protocol):
@@ -103,9 +103,9 @@ class Bm25(SparseTextEmbeddingBase):
         b (float, optional): The b parameter in the BM25 formula. Defines the importance of the document length.
             Defaults to 0.75.
         avg_len (float, optional): The average length of the documents in the corpus. Defaults to 256.0.
-        language (str): Selects the default Snowball stemmer and bundled stopwords.
-            Unsupported languages require a custom stemmer or disable_stemmer=True,
-            and have no bundled stopwords.
+        language (str): Selects the default Snowball stemmer, bundled stopwords and
+            locale-specific lowercasing (Turkish). Unsupported languages require a custom
+            stemmer or disable_stemmer=True, and have no bundled stopwords.
         disable_stemmer (bool): Disable stemming and bundled stopwords. Explicit inline
             stopwords still apply. Cannot be combined with a custom stemmer. Lowercasing,
             tokenization, punctuation removal and token_max_length filtering still apply.
@@ -147,7 +147,7 @@ class Bm25(SparseTextEmbeddingBase):
 
         self._custom_stemmer = stemmer
         self._custom_stopwords = (
-            {word.lower() for word in stopwords} if stopwords is not None else None
+            {lowercase(word, language) for word in stopwords} if stopwords is not None else None
         )
 
         self.k = k
@@ -303,7 +303,7 @@ class Bm25(SparseTextEmbeddingBase):
 
     def _stem_token(self, token: str) -> str:
         """The stemmed token, or "" for a token that doesn't count."""
-        lower_token = token.lower()
+        lower_token = lowercase(token, self.language)
 
         if token in self.punctuation:
             return ""
@@ -320,7 +320,7 @@ class Bm25(SparseTextEmbeddingBase):
         embeddings: list[SparseEmbedding] = []
         for document in documents:
             document = remove_non_alphanumeric(document)
-            tokens = self.tokenizer.tokenize(document)
+            tokens = self.tokenizer.tokenize(document, self.language)
             stemmed_tokens = self._stem(tokens)
             token_id2value = self._term_frequency(stemmed_tokens)
             embeddings.append(SparseEmbedding.from_dict(token_id2value))
@@ -331,7 +331,7 @@ class Bm25(SparseTextEmbeddingBase):
         texts = [texts] if isinstance(texts, str) else texts
         for text in texts:
             document = remove_non_alphanumeric(text)
-            tokens = self.tokenizer.tokenize(document)
+            tokens = self.tokenizer.tokenize(document, self.language)
             token_num += len(tokens)
         return token_num
 
@@ -372,7 +372,7 @@ class Bm25(SparseTextEmbeddingBase):
 
         for text in query:
             text = remove_non_alphanumeric(text)
-            tokens = self.tokenizer.tokenize(text)
+            tokens = self.tokenizer.tokenize(text, self.language)
             stemmed_tokens = self._stem(tokens)
             token_ids = np.array(
                 list({self.compute_token_id(token) for token in stemmed_tokens}),

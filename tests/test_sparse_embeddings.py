@@ -7,6 +7,7 @@ import pytest
 
 from fastembed.sparse.bm25 import Bm25
 from fastembed.sparse.sparse_text_embedding import SparseTextEmbedding
+from fastembed.sparse.utils.tokenizer import SimpleTokenizer
 from tests.utils import delete_model_cache, is_manual_run, should_test_model
 
 CANONICAL_COLUMN_VALUES = {
@@ -311,6 +312,54 @@ def test_stem_cache_skips_overlong_tokens() -> None:
 
     assert model._stem(["running", "x" * 41]) == ["run"]
     assert model._cached_stem.cache_info().currsize == 1
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("İstanbul", ["istanbul"]),
+        ("Isparta", ["ısparta"]),
+        ("IŞIK", ["ışık"]),
+        ("İçin", ["için"]),
+        ("Ankara", ["ankara"]),
+    ],
+)
+def test_turkish_tokenizer_case_folding(text: str, expected: list[str]) -> None:
+    assert SimpleTokenizer.tokenize(text, language="turkish") == expected
+
+
+def test_turkish_case_folding_is_opt_in() -> None:
+    assert SimpleTokenizer.tokenize("İstanbul") == ["i", "stanbul"]
+    assert SimpleTokenizer.tokenize("İstanbul", language="english") == ["i", "stanbul"]
+
+
+def test_bm25_turkish_case_matches_documents_and_queries(tmp_path) -> None:
+    (tmp_path / "turkish.txt").write_text("için\n", encoding="utf-8")
+    model = SparseTextEmbedding(
+        "Qdrant/bm25",
+        language="turkish",
+        specific_model_path=str(tmp_path),
+    )
+
+    for document, query in [("İstanbul", "istanbul"), ("Isparta", "ısparta"), ("IŞIK", "ışık")]:
+        document_embedding = next(iter(model.embed(document)))
+        query_embedding = next(iter(model.query_embed(query)))
+        assert set(document_embedding.indices) & set(query_embedding.indices)
+
+    assert len(next(iter(model.embed("İçin"))).indices) == 0
+    assert model.token_count("İstanbul") == 1
+    assert model.model._stem(["İstanbul", "IŞIK"]) == model.model._stem(["istanbul", "ışık"])
+
+
+def test_bm25_turkish_custom_stopwords_use_turkish_case(tmp_path) -> None:
+    model = SparseTextEmbedding(
+        "Qdrant/bm25",
+        language="turkish",
+        specific_model_path=str(tmp_path),
+        stopwords={"İÇİN"},
+    )
+
+    assert model.model._stem(["İçin", "için"]) == []
 
 
 @pytest.mark.parametrize("disable_stemmer", [True, False])
