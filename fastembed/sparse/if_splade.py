@@ -25,7 +25,7 @@ supported_if_splade_models: list[SparseModelDescription] = [
         "time, queries are encoded with a tokenizer and an IDF lookup table only, "
         "without any model inference.",
         license="apache-2.0",
-        size_in_GB=0.55,
+        size_in_GB=0.65,
         sources=ModelSource(hf="Qdrant/opensearch-neural-sparse-encoding-doc-v3-gte"),
         model_file="model.onnx",
         additional_files=[IDF_FILE],

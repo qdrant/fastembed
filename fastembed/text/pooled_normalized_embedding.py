@@ -124,7 +124,7 @@ supported_pooled_normalized_models: list[DenseModelDescription] = [
             "Prefixes for queries/documents: not necessary, 2023 year."
         ),
         license="mit",
-        size_in_GB=1.20,
+        size_in_GB=1.34,
         sources=ModelSource(hf="Qdrant/gte-large-onnx"),
         model_file="model.onnx",
         coreml=CoreMLModel(),
