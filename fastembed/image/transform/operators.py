@@ -373,6 +373,10 @@ class Compose:
         Returns:
             Compose: Image processor.
         """
+        # ConvNeXtV2 configs use the newer Transformers name for the same resize and crop.
+        if config.get("image_processor_type") == "ConvNextImageProcessor":
+            config = {**config, "image_processor_type": "ConvNextFeatureExtractor"}
+
         transforms: list[Transform] = []
         cls._get_convert_to_rgb(transforms, config)
         cls._get_resize(transforms, config)
