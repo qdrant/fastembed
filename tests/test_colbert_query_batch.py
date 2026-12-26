@@ -108,3 +108,37 @@ def test_lateon_budget_includes_the_inserted_query_marker(tmp_path):
     assert shapes == [(1, 2), (1, 2)]
     for single, batched in zip(baseline, actual, strict=True):
         np.testing.assert_array_equal(single, batched)
+
+
+@pytest.mark.parametrize("method", ["tokenize", "onnx_embed"])
+def test_instance_hook_preserves_serial_behavior(colbert, monkeypatch, method):
+    queries = ["fast", "slow", "fast slow"]
+    model = colbert.model
+    original = getattr(model, method)
+    seen = []
+
+    def with_prefix(texts, **kwargs):
+        seen.append(list(texts))
+        return original(["slow " + text for text in texts], **kwargs)
+
+    ordinary = list(colbert.query_embed(queries))
+    monkeypatch.setattr(model, method, with_prefix)
+    baseline = list(colbert.query_embed(queries))
+    assert any(not np.array_equal(a, b) for a, b in zip(ordinary, baseline, strict=True))
+    seen.clear()
+    actual = list(colbert.query_embed(queries, batch_size=3))
+    assert seen == [[text] for text in queries]
+    for single, batched in zip(baseline, actual, strict=True):
+        np.testing.assert_array_equal(single, batched)
+
+
+def test_query_tokenizer_without_padding_stays_serial(colbert):
+    colbert.model.query_tokenizer.no_padding()
+    queries = ["fast", "slow", "fast slow"]
+    baseline = list(colbert.query_embed(queries))
+    assert len({len(row) for row in baseline}) > 1
+    with patch.object(colbert.model, "_run_model", wraps=colbert.model._run_model) as run:
+        actual = list(colbert.query_embed(queries, batch_size=3))
+    assert run.call_count == len(queries)
+    for single, batched in zip(baseline, actual, strict=True):
+        np.testing.assert_array_equal(single, batched)

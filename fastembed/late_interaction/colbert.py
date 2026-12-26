@@ -332,11 +332,17 @@ class Colbert(LateInteractionTextEmbeddingBase, OnnxTextModel[NumpyArray]):
         if not hasattr(self, "model") or self.model is None:
             self.load_onnx_model()
 
-        own = (
-            type(self).tokenize is Colbert.tokenize
-            and type(self).onnx_embed is OnnxTextModel.onnx_embed
+        # The batch path skips tokenize() and gives onnx_embed() a TokenBatch.
+        # Keep the string-based path for caller overrides or disabled padding.
+        tokenizer = self.query_tokenizer
+        can_batch = (
+            batch_size > 1
+            and getattr(self.tokenize, "__func__", None) is Colbert.tokenize
+            and getattr(self.onnx_embed, "__func__", None) is OnnxTextModel.onnx_embed
+            and tokenizer is not None
+            and tokenizer.padding is not None
         )
-        if batch_size == 1 or not own:
+        if not can_batch:
             for text in query:
                 yield from self._post_process_onnx_output(
                     self.onnx_embed([text], is_doc=False), is_doc=False
