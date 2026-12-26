@@ -264,6 +264,8 @@ def test_mock_add_custom_models():
         )
         assert np.allclose(post_processed_output, expected_output[model_name], atol=1e-3)
         assert post_processed_output.dtype == np.float32, model_name
+        if pooling == PoolingType.CLS:
+            assert not np.shares_memory(post_processed_output, dummy_token_embedding), model_name
 
 
 def test_custom_text_model_lookup_is_case_insensitive():
