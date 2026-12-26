@@ -59,6 +59,20 @@ def test_resize_int_keeps_shortest_edge_behaviour() -> None:
     assert resize(portrait, size=100).size == (100, 200)
 
 
+@pytest.mark.parametrize("shortest_edge", [224, 384])
+def test_convnext_image_processor_matches_feature_extractor(shortest_edge: int) -> None:
+    config = {"do_resize": True, "size": {"shortest_edge": shortest_edge}, "crop_pct": 0.875}
+    processor = Compose.from_config({**config, "image_processor_type": "ConvNextImageProcessor"})
+    legacy = Compose.from_config({**config, "image_processor_type": "ConvNextFeatureExtractor"})
+
+    # A non-square input distinguishes resizing and cropping from a direct square resize.
+    pixels = np.arange(32 * 48 * 3, dtype=np.uint8).reshape(32, 48, 3)
+    image = Image.fromarray(pixels)
+    result = np.asarray(processor([image])[0])
+    assert result.shape == (3, shortest_edge, shortest_edge)
+    np.testing.assert_array_equal(result, legacy([image])[0])
+
+
 @pytest.mark.parametrize(
     ("mean", "std"),
     [
