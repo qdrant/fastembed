@@ -234,9 +234,9 @@ def define_cache_dir(cache_dir: str | None = None) -> Path:
     """
     if cache_dir is None:
         default_cache_dir = os.path.join(tempfile.gettempdir(), "fastembed_cache")
-        cache_path = Path(os.getenv("FASTEMBED_CACHE_PATH", default_cache_dir))
+        cache_path = Path(os.path.expanduser(os.getenv("FASTEMBED_CACHE_PATH", default_cache_dir)))
     else:
-        cache_path = Path(cache_dir)
+        cache_path = Path(os.path.expanduser(cache_dir))
     cache_path.mkdir(parents=True, exist_ok=True)
 
     return cache_path

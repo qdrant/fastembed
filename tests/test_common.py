@@ -21,6 +21,7 @@ from fastembed.common.model_management import ModelManagement
 from fastembed.common.onnx_model import OnnxModel
 from fastembed.common.utils import (
     TokenBatch,
+    define_cache_dir,
     iter_batch,
     iter_length_sorted_windows,
     last_token_pooling,
@@ -214,3 +215,20 @@ def test_token_batch_pads_like_the_tokenizer(direction: str, length: int | None)
             assert np.array_equal(token_type_ids, [e.type_ids for e in expected])
         else:
             assert token_type_ids is None
+
+
+@pytest.mark.parametrize("from_env", [False, True])
+def test_define_cache_dir_expands_user_home(monkeypatch, tmp_path, from_env: bool):
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.chdir(tmp_path)
+    if from_env:
+        monkeypatch.setenv("FASTEMBED_CACHE_PATH", "~/models")
+        cache_dir = define_cache_dir()
+    else:
+        cache_dir = define_cache_dir("~/models")
+
+    assert cache_dir == home / "models"
+    assert cache_dir.is_dir()
+    assert not (tmp_path / "~").exists()
