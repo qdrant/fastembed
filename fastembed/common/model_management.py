@@ -32,6 +32,24 @@ T = TypeVar("T", bound=BaseModelDescription)
 _DOWNLOAD_CHUNK_SIZE = 256 * 1024
 
 
+def _has_image_processor_config(model_dir: Path) -> bool:
+    if (model_dir / "preprocessor_config.json").is_file():
+        return True
+    processor = model_dir / "processor_config.json"
+    if not processor.is_file():
+        return False
+    # A processor file can contain only text settings. Leave validation of
+    # present but malformed settings to the image loader.
+    try:
+        with processor.open(encoding="utf-8") as f:
+            config = json.load(f)
+    except (OSError, ValueError):
+        return True
+    if isinstance(config, dict):
+        return config.get("image_processor") is not None
+    return config is not None
+
+
 def _hf_transport_errors() -> tuple[type[Exception], ...]:
     """Network errors of huggingface_hub's HTTP library that aren't OSError.
 
@@ -65,6 +83,7 @@ class CorruptedCacheError(ValueError):
 
 class ModelManagement(Generic[T]):
     METADATA_FILE = "files_metadata.json"
+    _requires_image_processor = False
 
     @classmethod
     def list_supported_models(cls) -> list[dict[str, Any]]:
@@ -298,9 +317,11 @@ class ModelManagement(Generic[T]):
             "tokenizer.json",
             "tokenizer_config.json",
             "special_tokens_map.json",
-            "preprocessor_config.json",
         ]
-
+        # A cached Hub tree may list both formats when only one was downloaded.
+        # Offline, check the alternatives together and keep any explicit requirements.
+        if not local_files_only:
+            allow_patterns.extend(["preprocessor_config.json", "processor_config.json"])
         allow_patterns.extend(extra_patterns)
 
         snapshot_dir = Path(cache_dir) / repo_folder_name(
@@ -361,13 +382,18 @@ class ModelManagement(Generic[T]):
                 try:
                     # a legacy source is only ever resolved against the cache: sending it
                     # to the hub would ask for the very redirect this casing avoids
-                    return snapshot_download(
+                    cached = snapshot_download(
                         repo_id=source,
                         allow_patterns=allow_patterns,
                         cache_dir=cache_dir,
                         local_files_only=True,
                         **kwargs,
                     )
+                    if cls._requires_image_processor and not _has_image_processor_config(
+                        Path(cached)
+                    ):
+                        raise ValueError(f"Missing image processor configuration in {cached}")
+                    return cached
                 except _HF_DOWNLOAD_ERRORS:
                     if last_source:
                         # an earlier candidate was corrupt and this one is merely absent:

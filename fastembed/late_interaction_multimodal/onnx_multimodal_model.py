@@ -68,6 +68,9 @@ class OnnxMultimodalModel(OnnxModel[T]):
         extra_session_options: dict[str, Any] | None = None,
         additional_files: list[str] | None = None,
     ) -> None:
+        self._ensure_tokenizer()
+        assert self.tokenizer is not None
+        self.processor = load_preprocessor(model_dir=model_dir)
         super()._load_onnx_model(
             model_dir=model_dir,
             model_file=model_file,
@@ -78,9 +81,6 @@ class OnnxMultimodalModel(OnnxModel[T]):
             extra_session_options=extra_session_options,
             additional_files=additional_files,
         )
-        self._ensure_tokenizer()
-        assert self.tokenizer is not None
-        self.processor = load_preprocessor(model_dir=model_dir)
 
     def _load_tokenizer(self, model_dir: Path) -> None:
         self.tokenizer, self.special_token_to_id = load_tokenizer(model_dir=model_dir)

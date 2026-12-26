@@ -11,6 +11,7 @@ from tokenizers import Encoding
 from fastembed.common import ImageInput
 from fastembed.common.model_description import DenseModelDescription, ModelSource
 from fastembed.common.onnx_model import OnnxOutputContext
+from fastembed.common.preprocessor_utils import load_preprocessor_config
 from fastembed.common.types import NumpyArray, OnnxProvider
 from fastembed.common.utils import define_cache_dir, iter_batch
 from fastembed.late_interaction_multimodal.late_interaction_multimodal_embedding_base import (
@@ -134,6 +135,32 @@ class ColModernVBERT(LateInteractionMultimodalEmbeddingBase, OnnxMultimodalModel
                 f"Could not load {self.model_name}: it requires onnxruntime>=1.19, but "
                 f"onnxruntime {ort.__version__} is installed. Please upgrade onnxruntime."
             )
+
+        # Load image processing configuration
+        processor_config_path = self._model_dir / "processor_config.json"
+        try:
+            with processor_config_path.open(encoding="utf-8") as f:
+                processor_config = json.load(f)
+        except FileNotFoundError:
+            # Local exports can have only preprocessor_config.json. The Hub model
+            # explicitly requires processor_config.json in additional_files.
+            if not self._specific_model_path:
+                raise
+            processor_config = {}
+        self.image_seq_len = processor_config.get("image_seq_len", 64)
+
+        preprocessor_config = load_preprocessor_config(self._model_dir, processor_config)
+        self.max_image_size = preprocessor_config.get("max_image_size", {}).get(
+            "longest_edge", 512
+        )
+
+        # Load model configuration
+        config_path = self._model_dir / "config.json"
+        with open(config_path) as f:
+            model_config = json.load(f)
+            vision_config = model_config.get("vision_config", {})
+            self.image_size = vision_config.get("image_size", 512)
+
         self._load_onnx_model(
             model_dir=self._model_dir,
             model_file=self.model_description.model_file,
@@ -144,26 +171,6 @@ class ColModernVBERT(LateInteractionMultimodalEmbeddingBase, OnnxMultimodalModel
             extra_session_options=self._extra_session_options,
             additional_files=self.model_description.additional_files,
         )
-
-        # Load image processing configuration
-        processor_config_path = self._model_dir / "processor_config.json"
-        with open(processor_config_path) as f:
-            processor_config = json.load(f)
-            self.image_seq_len = processor_config.get("image_seq_len", 64)
-
-        preprocessor_config_path = self._model_dir / "preprocessor_config.json"
-        with open(preprocessor_config_path) as f:
-            preprocessor_config = json.load(f)
-            self.max_image_size = preprocessor_config.get("max_image_size", {}).get(
-                "longest_edge", 512
-            )
-
-        # Load model configuration
-        config_path = self._model_dir / "config.json"
-        with open(config_path) as f:
-            model_config = json.load(f)
-            vision_config = model_config.get("vision_config", {})
-            self.image_size = vision_config.get("image_size", 512)
 
     def _preprocess_onnx_text_input(
         self, onnx_input: dict[str, NumpyArray], **kwargs: Any
