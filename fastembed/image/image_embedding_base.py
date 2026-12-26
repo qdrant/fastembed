@@ -7,6 +7,8 @@ from fastembed.common.types import ImageInput, NumpyArray
 
 
 class ImageEmbeddingBase(ModelManagement[DenseModelDescription]):
+    _requires_image_processor = True
+
     def __init__(
         self,
         model_name: str,

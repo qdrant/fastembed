@@ -1,10 +1,15 @@
 import json
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
 from PIL import ExifTags, Image
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
 
+from fastembed import ImageEmbedding
 from fastembed.common.preprocessor_utils import load_preprocessor
 from fastembed.image.transform.functional import normalize, resize
 from fastembed.image.transform.operators import (
@@ -15,6 +20,7 @@ from fastembed.image.transform.operators import (
     ResizeLongestEdge,
     Transform,
 )
+from fastembed.late_interaction_multimodal.colmodernvbert import ColModernVBERT
 
 
 @pytest.mark.parametrize(
@@ -42,6 +48,60 @@ def test_load_image_processor(
 
     transform = load_preprocessor(tmp_path)
     assert np.asarray(transform([Image.new("RGB", (8, 6))])).shape == (1, 3, *expected_size)
+
+
+def test_lazy_image_warmup_retries_after_invalid_processor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = Mock()
+    session.get_provider_options.return_value = {}
+    session.get_inputs.return_value = [SimpleNamespace(name="pixel_values")]
+    session.run.return_value = [np.array([[3.0, 4.0]])]
+    monkeypatch.setattr("onnxruntime.InferenceSession", Mock(return_value=session))
+    processor = tmp_path / "processor_config.json"
+    processor.write_text('{"image_processor": []}')
+    (tmp_path / "preprocessor_config.json").write_text("{}")
+    model = ImageEmbedding(
+        "Qdrant/clip-ViT-B-32-vision", specific_model_path=str(tmp_path), lazy_load=True
+    )
+    with pytest.raises(ValueError, match="image_processor"):
+        model.warmup()
+
+    processor.write_text(
+        '{"image_processor": {"do_resize": true, "size": {"height": 4, "width": 4}}}'
+    )
+    model.warmup()
+    embedding = next(iter(model.embed(Image.new("RGB", (8, 6)))))
+    np.testing.assert_allclose(embedding, [0.6, 0.8])
+    assert session.run.call_args.args[1]["pixel_values"].shape == (1, 3, 4, 4)
+
+
+def test_lazy_multimodal_text_retries_after_image_processor_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = Mock()
+    session.get_provider_options.return_value = {}
+    session.get_inputs.return_value = [SimpleNamespace(name="input_ids")]
+    session.run.return_value = [np.ones((1, 1, 128))]
+    monkeypatch.setattr("onnxruntime.InferenceSession", Mock(return_value=session))
+    tokenizer = Tokenizer(WordLevel({"[UNK]": 0, "[PAD]": 1}, unk_token="[UNK]"))
+    tokenizer.save(str(tmp_path / "tokenizer.json"))
+    (tmp_path / "tokenizer_config.json").write_text(
+        '{"model_max_length": 32, "pad_token": "[PAD]"}'
+    )
+    (tmp_path / "config.json").write_text('{"vision_config": {"image_size": 8}}')
+    processor = tmp_path / "processor_config.json"
+    processor.write_text('{"image_processor": []}')
+    model = ColModernVBERT(
+        "Qdrant/colmodernvbert", specific_model_path=str(tmp_path), lazy_load=True
+    )
+    with pytest.raises(ValueError, match="image_processor"):
+        list(model.embed_image(Image.new("RGB", (8, 8))))
+
+    processor.write_text('{"image_processor": {}}')
+    embedding = next(iter(model.embed_text("query")))
+    assert embedding.shape == (1, 128)
+    assert session.run.call_args.args[1]["pixel_values"].shape == (1, 1, 3, 8, 8)
 
 
 def test_invalid_nested_image_processor(tmp_path: Path) -> None:

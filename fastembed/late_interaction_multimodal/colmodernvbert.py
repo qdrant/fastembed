@@ -135,16 +135,6 @@ class ColModernVBERT(LateInteractionMultimodalEmbeddingBase, OnnxMultimodalModel
                 f"Could not load {self.model_name}: it requires onnxruntime>=1.19, but "
                 f"onnxruntime {ort.__version__} is installed. Please upgrade onnxruntime."
             )
-        self._load_onnx_model(
-            model_dir=self._model_dir,
-            model_file=self.model_description.model_file,
-            threads=self.threads,
-            providers=self.providers,
-            cuda=self.cuda,
-            device_id=self.device_id,
-            extra_session_options=self._extra_session_options,
-            additional_files=self.model_description.additional_files,
-        )
 
         # Load image processing configuration
         processor_config_path = self._model_dir / "processor_config.json"
@@ -163,6 +153,17 @@ class ColModernVBERT(LateInteractionMultimodalEmbeddingBase, OnnxMultimodalModel
             model_config = json.load(f)
             vision_config = model_config.get("vision_config", {})
             self.image_size = vision_config.get("image_size", 512)
+
+        self._load_onnx_model(
+            model_dir=self._model_dir,
+            model_file=self.model_description.model_file,
+            threads=self.threads,
+            providers=self.providers,
+            cuda=self.cuda,
+            device_id=self.device_id,
+            extra_session_options=self._extra_session_options,
+            additional_files=self.model_description.additional_files,
+        )
 
     def _preprocess_onnx_text_input(
         self, onnx_input: dict[str, NumpyArray], **kwargs: Any
