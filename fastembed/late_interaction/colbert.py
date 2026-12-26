@@ -358,19 +358,21 @@ class Colbert(LateInteractionTextEmbeddingBase, OnnxTextModel[NumpyArray]):
             groups[len(encoded.ids)].append((i, encoded))
 
         budget = self._batch_token_budget()
+        chunks = []
         for width, group in groups.items():
-            # Match the width the individual query would have, including its query marker.
-            size = (
-                max(1, budget // (width + self.RESERVED_MARKER_TOKENS)) if budget else len(group)
-            )
-            for chunk in iter_batch(group, size):
-                indices, encodings = zip(*chunk, strict=True)
-                tokens = [
-                    np.asarray(e.ids, dtype=np.int32)[np.asarray(e.attention_mask, dtype=bool)]
-                    for e in encodings
-                ]
-                output = self.onnx_embed(TokenBatch.from_encoded(tokens, padding), is_doc=False)
-                yield list(indices), self._post_process_onnx_output(output, is_doc=False)
+            # Preprocessing inserts one marker even when truncation already reserves it.
+            size = max(1, budget // (width + 1)) if budget else len(group)
+            chunks.extend(iter_batch(group, size))
+
+        # Run the chunk needed for the next result before draining later chunks.
+        for chunk in sorted(chunks, key=lambda chunk: chunk[0][0]):
+            indices, encodings = zip(*chunk, strict=True)
+            tokens = [
+                np.asarray(e.ids, dtype=np.int32)[np.asarray(e.attention_mask, dtype=bool)]
+                for e in encodings
+            ]
+            output = self.onnx_embed(TokenBatch.from_encoded(tokens, padding), is_doc=False)
+            yield list(indices), self._post_process_onnx_output(output, is_doc=False)
 
     @classmethod
     def _get_worker_class(cls) -> type[TextEmbeddingWorker[NumpyArray]]:

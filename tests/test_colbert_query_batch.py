@@ -10,8 +10,7 @@ from tokenizers import Tokenizer, models, pre_tokenizers
 from fastembed.late_interaction.late_interaction_text_embedding import LateInteractionTextEmbedding
 
 
-@pytest.fixture
-def colbert(tmp_path):
+def load_fixture(tmp_path, model_name, model_file):
     vocab = ["[PAD]", "[Q]", "[D]", "[UNK]", "[MASK]", "[CLS]", "[SEP]", "fast", "slow"]
     tokenizer = Tokenizer(
         models.WordLevel({word: i for i, word in enumerate(vocab)}, unk_token="[UNK]")
@@ -28,16 +27,21 @@ def colbert(tmp_path):
     # them as two output channels. It tests values as well as dimensions.
     copyfile(
         Path(__file__).parent / "fixtures" / "colbert_query_fixture.onnx",
-        tmp_path / "vespa_colbert.onnx",
+        tmp_path / model_file,
     )
     return LateInteractionTextEmbedding(
-        model_name="answerdotai/answerai-colbert-small-v1",
+        model_name=model_name,
         cache_dir=str(tmp_path / "cache"),
         specific_model_path=str(tmp_path),
         local_files_only=True,
         cuda=False,
         threads=1,
     )
+
+
+@pytest.fixture
+def colbert(tmp_path):
+    return load_fixture(tmp_path, "answerdotai/answerai-colbert-small-v1", "vespa_colbert.onnx")
 
 
 def test_batching_preserves_order_masks_and_lengths(colbert):
@@ -77,3 +81,30 @@ def test_default_serial_and_empty_iterator(colbert):
         assert run.call_count == 2
     with pytest.raises(ValueError, match="batch_size"):
         list(colbert.query_embed(["fast"], batch_size=0))
+
+
+def test_first_results_do_not_drain_a_later_chunk(colbert):
+    queries = ["fast", "slow " * 60, "slow", ""]
+    baseline = list(colbert.query_embed(queries))
+    colbert.model._max_batch_tokens = 63
+    with patch.object(colbert.model, "_run_model", wraps=colbert.model._run_model) as run:
+        results = iter(colbert.query_embed(queries, batch_size=4))
+        np.testing.assert_array_equal(next(results), baseline[0])
+        np.testing.assert_array_equal(next(results), baseline[1])
+        assert run.call_count == 2
+        for actual, expected in zip(results, baseline[2:], strict=True):
+            np.testing.assert_array_equal(actual, expected)
+    assert run.call_count == 4
+
+
+def test_lateon_budget_includes_the_inserted_query_marker(tmp_path):
+    lateon = load_fixture(tmp_path, "lightonai/LateOn", "model.onnx")
+    queries = ["fast", "slow"]
+    baseline = list(lateon.query_embed(queries))
+    lateon.model._max_batch_tokens = 2
+    with patch.object(lateon.model, "_run_model", wraps=lateon.model._run_model) as run:
+        actual = list(lateon.query_embed(queries, batch_size=2))
+    shapes = [call.kwargs["onnx_input"]["input_ids"].shape for call in run.call_args_list]
+    assert shapes == [(1, 2), (1, 2)]
+    for single, batched in zip(baseline, actual, strict=True):
+        np.testing.assert_array_equal(single, batched)
