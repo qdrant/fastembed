@@ -1,10 +1,10 @@
 from enum import Enum
+from importlib.util import find_spec
 from pathlib import Path
-from typing import Any, TypeAlias
+from typing import TYPE_CHECKING, Any, TypeAlias
 
 import numpy as np
 from numpy.typing import NDArray
-from PIL import Image
 
 
 class Device(str, Enum):
@@ -18,7 +18,14 @@ class ModelVariantWarning(UserWarning):
 
 
 PathInput: TypeAlias = str | Path
-ImageInput: TypeAlias = PathInput | Image.Image
+
+# Keep the public alias usable at runtime in both installations.
+if TYPE_CHECKING or find_spec("PIL") is not None:
+    from PIL import Image
+
+    ImageInput: TypeAlias = PathInput | Image.Image
+else:
+    ImageInput = PathInput
 
 OnnxProvider: TypeAlias = str | tuple[str, dict[Any, Any]]
 NumpyArray: TypeAlias = (

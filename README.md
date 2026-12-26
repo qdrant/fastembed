@@ -24,6 +24,17 @@ pip install fastembed
 pip install fastembed-gpu
 ```
 
+The default `fastembed` installation supports text models without Pillow.
+For `ImageEmbedding` or `LateInteractionMultimodalEmbedding`, install the image extra.
+When upgrading an image application, add `[image]` to your existing package name. The Python API stays the same.
+
+```bash
+pip install 'fastembed[image]'
+
+# or with GPU support
+pip install 'fastembed-gpu[image]'
+```
+
 ## 📖 Quickstart
 
 ```python
@@ -300,7 +311,7 @@ print("The model BAAI/bge-small-en-v1.5 is ready to use on a GPU.")
 
 ### On Apple Silicon
 
-FastEmbed can run `TextEmbedding`, `SparseTextEmbedding`, `TextCrossEncoder` and `ImageEmbedding` models on Apple Silicon GPUs through CoreML, with no extra installation:
+FastEmbed can run `TextEmbedding`, `SparseTextEmbedding`, `TextCrossEncoder` and `ImageEmbedding` models on Apple Silicon GPUs through CoreML. For `ImageEmbedding`, install `fastembed[image]` as described above.
 
 ```python
 from fastembed import TextEmbedding

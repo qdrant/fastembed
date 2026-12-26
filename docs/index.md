@@ -21,6 +21,14 @@ To install the FastEmbed library, pip works:
 pip install fastembed
 ```
 
+The default `fastembed` installation supports text models without Pillow.
+For `ImageEmbedding` or `LateInteractionMultimodalEmbedding`, install the image extra.
+When upgrading an image application, use `fastembed[image]` or `fastembed-gpu[image]` in your dependencies. The Python API stays the same.
+
+```bash
+pip install 'fastembed[image]'
+```
+
 ## 📖 Usage
 
 ```python

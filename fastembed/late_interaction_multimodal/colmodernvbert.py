@@ -5,7 +5,6 @@ from typing import Any
 
 import numpy as np
 import onnxruntime as ort
-from PIL import Image
 from tokenizers import Encoding
 
 from fastembed.common import ImageInput
@@ -227,6 +226,8 @@ class ColModernVBERT(LateInteractionMultimodalEmbeddingBase, OnnxMultimodalModel
         return token_num
 
     def onnx_embed_image(self, images: list[ImageInput], **kwargs: Any) -> OnnxOutputContext:
+        from PIL import Image
+
         with contextlib.ExitStack() as stack:
             assert self.processor is not None, "Processor is not initialized"
             image_files = [
