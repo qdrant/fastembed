@@ -99,9 +99,10 @@ def test_lazy_image_warmup_retries_after_invalid_processor(
     assert session.run.call_args.args[1]["pixel_values"].shape == (1, 3, 4, 4)
 
 
-def test_lazy_multimodal_text_retries_after_image_processor_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@pytest.fixture
+def colmodernvbert_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Mock:
+    # The mocked session never loads the graph that requires ONNX Runtime 1.19.
+    monkeypatch.setattr("onnxruntime.__version__", "1.19.0")
     session = Mock()
     session.get_provider_options.return_value = {}
     session.get_inputs.return_value = [SimpleNamespace(name="input_ids")]
@@ -113,6 +114,51 @@ def test_lazy_multimodal_text_retries_after_image_processor_failure(
         '{"model_max_length": 32, "pad_token": "[PAD]"}'
     )
     (tmp_path / "config.json").write_text('{"vision_config": {"image_size": 8}}')
+    return session
+
+
+@pytest.mark.parametrize(
+    "processor, expected_seq_len, expected_size",
+    [
+        (None, 64, 8),
+        ({"image_seq_len": 12}, 12, 8),
+        (
+            {
+                "image_seq_len": 16,
+                "image_processor": {
+                    "image_processor_type": "Idefics3ImageProcessor",
+                    "max_image_size": {"longest_edge": 4},
+                },
+            },
+            16,
+            4,
+        ),
+    ],
+)
+def test_colmodernvbert_local_image_config(
+    tmp_path: Path,
+    colmodernvbert_session: Mock,
+    processor: dict | None,
+    expected_seq_len: int,
+    expected_size: int,
+) -> None:
+    (tmp_path / "preprocessor_config.json").write_text(
+        '{"image_processor_type": "Idefics3ImageProcessor", "max_image_size": {"longest_edge": 8}}'
+    )
+    if processor is not None:
+        (tmp_path / "processor_config.json").write_text(json.dumps(processor))
+
+    model = ColModernVBERT("Qdrant/colmodernvbert", specific_model_path=str(tmp_path))
+    assert model.image_seq_len == expected_seq_len
+    assert model.max_image_size == expected_size
+    list(model.embed_image(Image.new("RGB", (6, 6))))
+    pixels = colmodernvbert_session.run.call_args.args[1]["pixel_values"]
+    assert pixels.shape == (1, 1, 3, expected_size, expected_size)
+
+
+def test_lazy_multimodal_text_retries_after_image_processor_failure(
+    tmp_path: Path, colmodernvbert_session: Mock
+) -> None:
     processor = tmp_path / "processor_config.json"
     processor.write_text('{"image_processor": []}')
     model = ColModernVBERT(
@@ -124,7 +170,7 @@ def test_lazy_multimodal_text_retries_after_image_processor_failure(
     processor.write_text('{"image_processor": {}}')
     embedding = next(iter(model.embed_text("query")))
     assert embedding.shape == (1, 128)
-    assert session.run.call_args.args[1]["pixel_values"].shape == (1, 1, 3, 8, 8)
+    assert colmodernvbert_session.run.call_args.args[1]["pixel_values"].shape == (1, 1, 3, 8, 8)
 
 
 def test_invalid_nested_image_processor(tmp_path: Path) -> None:

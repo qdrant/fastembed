@@ -138,9 +138,16 @@ class ColModernVBERT(LateInteractionMultimodalEmbeddingBase, OnnxMultimodalModel
 
         # Load image processing configuration
         processor_config_path = self._model_dir / "processor_config.json"
-        with open(processor_config_path, encoding="utf-8") as f:
-            processor_config = json.load(f)
-            self.image_seq_len = processor_config.get("image_seq_len", 64)
+        try:
+            with processor_config_path.open(encoding="utf-8") as f:
+                processor_config = json.load(f)
+        except FileNotFoundError:
+            # Local exports can have only preprocessor_config.json. The Hub model
+            # explicitly requires processor_config.json in additional_files.
+            if not self._specific_model_path:
+                raise
+            processor_config = {}
+        self.image_seq_len = processor_config.get("image_seq_len", 64)
 
         preprocessor_config = load_preprocessor_config(self._model_dir, processor_config)
         self.max_image_size = preprocessor_config.get("max_image_size", {}).get(
