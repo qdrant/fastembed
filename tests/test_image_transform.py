@@ -1,4 +1,5 @@
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -50,27 +51,49 @@ def test_load_image_processor(
     assert np.asarray(transform([Image.new("RGB", (8, 6))])).shape == (1, 3, *expected_size)
 
 
+@pytest.mark.parametrize("coreml", [False, True])
 def test_lazy_image_warmup_retries_after_invalid_processor(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, coreml: bool
 ) -> None:
     session = Mock()
     session.get_provider_options.return_value = {}
-    session.get_inputs.return_value = [SimpleNamespace(name="pixel_values")]
+    session.get_inputs.return_value = [
+        SimpleNamespace(name="pixel_values", shape=["batch", 3, 4, 4])
+    ]
     session.run.return_value = [np.array([[3.0, 4.0]])]
     monkeypatch.setattr("onnxruntime.InferenceSession", Mock(return_value=session))
     processor = tmp_path / "processor_config.json"
-    processor.write_text('{"image_processor": []}')
+    if coreml:
+        # CoreML runs the processor to determine the input shape during loading.
+        monkeypatch.setattr(
+            "onnxruntime.get_available_providers",
+            lambda: ["CoreMLExecutionProvider", "CPUExecutionProvider"],
+        )
+        if sys.platform == "win32":
+            monkeypatch.setitem(sys.modules, "fcntl", Mock())
+        processor.write_text(
+            '{"image_processor": {"do_normalize": true, "image_mean": [0], "image_std": [1]}}'
+        )
+    else:
+        processor.write_text('{"image_processor": []}')
     (tmp_path / "preprocessor_config.json").write_text("{}")
     model = ImageEmbedding(
-        "Qdrant/clip-ViT-B-32-vision", specific_model_path=str(tmp_path), lazy_load=True
+        "Qdrant/clip-ViT-B-32-vision",
+        providers=["CoreMLExecutionProvider"] if coreml else ["CPUExecutionProvider"],
+        cache_dir=str(tmp_path),
+        specific_model_path=str(tmp_path),
+        lazy_load=True,
     )
-    with pytest.raises(ValueError, match="image_processor"):
+    with pytest.raises(ValueError, match="channels" if coreml else "image_processor"):
         model.warmup()
 
     processor.write_text(
         '{"image_processor": {"do_resize": true, "size": {"height": 4, "width": 4}}}'
     )
     model.warmup()
+    if coreml:
+        session.run.assert_called_once()
+        assert session.run.call_args.args[1]["pixel_values"].shape[1:] == (3, 4, 4)
     embedding = next(iter(model.embed(Image.new("RGB", (8, 6)))))
     np.testing.assert_allclose(embedding, [0.6, 0.8])
     assert session.run.call_args.args[1]["pixel_values"].shape == (1, 3, 4, 4)
