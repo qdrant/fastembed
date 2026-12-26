@@ -4,6 +4,7 @@ from typing import Any
 from fastembed.common import ImageInput
 from fastembed.common.model_description import DenseModelDescription
 from fastembed.common.model_management import ModelManagement
+from fastembed.common.preprocessor_utils import require_pillow
 from fastembed.common.types import NumpyArray
 
 
@@ -15,6 +16,7 @@ class LateInteractionMultimodalEmbeddingBase(ModelManagement[DenseModelDescripti
         threads: int | None = None,
         **kwargs: Any,
     ):
+        require_pillow()
         self.model_name = model_name
         self.cache_dir = cache_dir
         self.threads = threads

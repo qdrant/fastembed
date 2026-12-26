@@ -12,7 +12,6 @@ from typing import Any, TypeVar, cast
 import numpy as np
 import onnxruntime as ort
 from loguru import logger
-from PIL import Image
 
 from fastembed.common._tokenizers_compat import CompatTokenizer
 from fastembed.common.model_description import BaseModelDescription
@@ -376,6 +375,8 @@ class CoreMLMixin(OnnxModel[T], ModelManagement[D]):
         processor = getattr(self, "processor", None)
         if processor is None:
             return None
+        from PIL import Image
+
         return np.asarray(processor([Image.new("RGB", (64, 64))])).shape[1:]
 
     def warmup(self, lengths: Sequence[int] | None = None) -> None:

@@ -58,8 +58,10 @@ jobs:
         uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
           python-version: ${{ matrix.python-version }}
+      - name: Smoke-test the default installation without Pillow
+        run: uv run --locked --isolated --no-editable --no-default-groups python tests/text_only.py
       - name: Install dependencies
-        run: uv sync --locked --no-group dev --no-group docs
+        run: uv sync --locked --extra image --no-group dev --no-group docs
       - name: Install tokenizers 1.x
         if: matrix.tokenizers == '1.x'
         run: uv pip install "tokenizers>=1,<2"

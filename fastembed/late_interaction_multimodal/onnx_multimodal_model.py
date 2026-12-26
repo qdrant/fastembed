@@ -2,10 +2,9 @@ import contextlib
 from collections.abc import Iterable, Sequence
 from multiprocessing import get_all_start_methods
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from PIL import Image
 from tokenizers import Encoding
 
 from fastembed.common import ImageInput, OnnxProvider
@@ -14,8 +13,10 @@ from fastembed.common.onnx_model import EmbeddingWorker, OnnxModel, OnnxOutputCo
 from fastembed.common.preprocessor_utils import load_preprocessor, load_tokenizer
 from fastembed.common.types import Device, NumpyArray
 from fastembed.common.utils import available_core_count, iter_batch
-from fastembed.image.transform.operators import Compose
 from fastembed.parallel_processor import ParallelWorkerPool
+
+if TYPE_CHECKING:
+    from fastembed.image.transform.operators import Compose
 
 
 class OnnxMultimodalModel(OnnxModel[T]):
@@ -184,6 +185,8 @@ class OnnxMultimodalModel(OnnxModel[T]):
                 yield from self._post_process_onnx_text_output(batch)  # type: ignore
 
     def onnx_embed_image(self, images: list[ImageInput], **kwargs: Any) -> OnnxOutputContext:
+        from PIL import Image
+
         with contextlib.ExitStack() as stack:
             assert self.processor is not None, "Processor is not initialized"
             image_files = [
@@ -216,7 +219,7 @@ class OnnxMultimodalModel(OnnxModel[T]):
     ) -> Iterable[T]:
         is_small = False
 
-        if isinstance(images, (str, Path, Image.Image)):
+        if isinstance(images, ImageInput):
             images = [images]
             is_small = True
 

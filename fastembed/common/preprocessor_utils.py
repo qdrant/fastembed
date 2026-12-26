@@ -1,13 +1,16 @@
 import json
 import sys
 from collections.abc import Iterator
+from importlib.util import find_spec
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from tokenizers import AddedToken, Tokenizer
 
 from fastembed.common._tokenizers_compat import CompatTokenizer, wrap_tokenizer
-from fastembed.image.transform.operators import Compose
+
+if TYPE_CHECKING:
+    from fastembed.image.transform.operators import Compose
 
 ADDED_TOKEN_FIELDS = ("content", "single_word", "lstrip", "rstrip", "normalized")
 
@@ -157,7 +160,17 @@ def load_tokenizer(model_dir: Path) -> tuple[CompatTokenizer, dict[str, int]]:
     return tokenizer, special_token_to_id
 
 
-def load_preprocessor(model_dir: Path) -> Compose:
+def require_pillow() -> None:
+    if find_spec("PIL") is None:
+        raise ImportError(
+            "Image and multimodal embeddings require Pillow. "
+            "Install `fastembed[image]` or, for GPU users, `fastembed-gpu[image]`."
+        )
+
+
+def load_preprocessor(model_dir: Path) -> "Compose":
+    from fastembed.image.transform.operators import Compose
+
     preprocessor_config_path = model_dir / "preprocessor_config.json"
     if not preprocessor_config_path.exists():
         raise ValueError(f"Could not find preprocessor_config.json in {model_dir}")
