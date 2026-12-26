@@ -1,4 +1,5 @@
 import string
+from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from copy import copy
 from pathlib import Path
@@ -13,7 +14,13 @@ from fastembed.common.model_description import DenseModelDescription, ModelSourc
 from fastembed.common.onnx_model import OnnxOutputContext
 from fastembed.common.preprocessor_utils import load_tokenizer
 from fastembed.common.types import Device, NumpyArray
-from fastembed.common.utils import define_cache_dir, iter_batch, normalize
+from fastembed.common.utils import (
+    TokenBatch,
+    define_cache_dir,
+    iter_batch,
+    normalize,
+    restore_order,
+)
 from fastembed.late_interaction.late_interaction_embedding_base import (
     LateInteractionTextEmbeddingBase,
 )
@@ -308,17 +315,62 @@ class Colbert(LateInteractionTextEmbeddingBase, OnnxTextModel[NumpyArray]):
             **kwargs,
         )
 
-    def query_embed(self, query: str | Iterable[str], **kwargs: Any) -> Iterable[NumpyArray]:
+    def query_embed(
+        self, query: str | Iterable[str], *, batch_size: int = 1, **kwargs: Any
+    ) -> Iterable[NumpyArray]:
+        """Embed queries in input order.
+
+        batch_size limits the look-ahead window. Equal-width queries can share
+        an inference call without changing the number of returned token vectors.
+        The default of one keeps the original streaming behavior.
+        """
+        if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
+            raise ValueError("batch_size must be a positive integer")
         if isinstance(query, str):
             query = [query]
 
         if not hasattr(self, "model") or self.model is None:
             self.load_onnx_model()
 
-        for text in query:
-            yield from self._post_process_onnx_output(
-                self.onnx_embed([text], is_doc=False), is_doc=False
+        own = (
+            type(self).tokenize is Colbert.tokenize
+            and type(self).onnx_embed is OnnxTextModel.onnx_embed
+        )
+        if batch_size == 1 or not own:
+            for text in query:
+                yield from self._post_process_onnx_output(
+                    self.onnx_embed([text], is_doc=False), is_doc=False
+                )
+            return
+
+        for batch in iter_batch(query, batch_size):
+            yield from restore_order(self._query_batch_outputs(batch))
+
+    def _query_batch_outputs(
+        self, batch: list[str]
+    ) -> Iterable[tuple[list[int], Iterable[NumpyArray]]]:
+        assert self.query_tokenizer is not None
+        padding = self.query_tokenizer.padding
+        assert padding is not None
+        groups: dict[int, list[tuple[int, Encoding]]] = defaultdict(list)
+        for i, text in enumerate(batch):
+            encoded = self._tokenize_query(text)[0]
+            groups[len(encoded.ids)].append((i, encoded))
+
+        budget = self._batch_token_budget()
+        for width, group in groups.items():
+            # Match the width the individual query would have, including its query marker.
+            size = (
+                max(1, budget // (width + self.RESERVED_MARKER_TOKENS)) if budget else len(group)
             )
+            for chunk in iter_batch(group, size):
+                indices, encodings = zip(*chunk, strict=True)
+                tokens = [
+                    np.asarray(e.ids, dtype=np.int32)[np.asarray(e.attention_mask, dtype=bool)]
+                    for e in encodings
+                ]
+                output = self.onnx_embed(TokenBatch.from_encoded(tokens, padding), is_doc=False)
+                yield list(indices), self._post_process_onnx_output(output, is_doc=False)
 
     @classmethod
     def _get_worker_class(cls) -> type[TextEmbeddingWorker[NumpyArray]]:
