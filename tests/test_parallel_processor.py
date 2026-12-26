@@ -1,6 +1,8 @@
 import threading
 from itertools import count
 from multiprocessing import get_all_start_methods
+from queue import Empty
+from unittest.mock import Mock
 
 import pytest
 
@@ -14,6 +16,27 @@ class EchoWorker(Worker):
 
     def process(self, items):
         yield from items
+
+
+@pytest.mark.parametrize("last_result", [None, (0, "result")])
+def test_output_wait_after_last_worker_exits(monkeypatch, last_result):
+    # Bound the wait even if the pool keeps polling after the last worker exits.
+    monkeypatch.setattr("fastembed.parallel_processor.processing_timeout", 0)
+    pool = ParallelWorkerPool(1, EchoWorker)
+    worker = Mock(exitcode=0)
+    worker.is_alive.return_value = False
+    pool.processes = [worker]
+    pool.output_queue = Mock()
+    pool.output_queue.get.side_effect = Empty
+
+    if last_result is None:
+        pool.output_queue.get_nowait.side_effect = Empty
+        with pytest.raises(RuntimeError, match="workers exited"):
+            pool._get_output()
+    else:
+        # The last result can arrive between a timed-out read and the worker check.
+        pool.output_queue.get_nowait.return_value = last_result
+        assert pool._get_output() == last_result
 
 
 # semi_ordered_map is closed by garbage collection, so an error in its cleanup is only reported as unraisable
