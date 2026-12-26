@@ -252,6 +252,13 @@ class ParallelWorkerPool:
                 pass
             # outside the except block, so a worker crash isn't reported as raised while handling Empty
             self.check_worker_health()
+            if not any(process.is_alive() for process in self.processes):
+                # A worker may have flushed its last result between the timed read and exit.
+                # Once all workers have exited, no more results can arrive.
+                try:
+                    return self.output_queue.get_nowait()
+                except Empty:
+                    raise RuntimeError("All workers exited before returning all results") from None
             if time.monotonic() >= deadline:
                 raise Empty
 
