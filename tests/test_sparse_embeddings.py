@@ -352,6 +352,23 @@ def test_combining_marks_do_not_split_words() -> None:
 
 
 @pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("I \u2764\ufe0f Rome", ["i", "rome"]),
+        ("\u2764\ufe0fhello", ["hello"]),
+        ("1\ufe0f\u20e3 first step", ["1", "first", "step"]),
+        ("a =\u0338 b", ["a", "b"]),
+    ],
+    ids=["emoji", "emoji-before-word", "keycap", "mark-on-symbol"],
+)
+def test_marks_on_symbols_are_not_tokens(text: str, expected: list[str]) -> None:
+    cleaned = remove_non_alphanumeric(text)
+    assert cleaned.lower().split() == expected
+    assert SimpleTokenizer.tokenize(cleaned) == expected
+    assert SimpleTokenizer.tokenize(text) == expected
+
+
+@pytest.mark.parametrize(
     "language,text,expected",
     [
         ("arabic", "ذَهَبَ الطَّالِبُ إِلَى المَدْرَسَةِ", ["ذهب", "طالب", "الي", "مدرس"]),

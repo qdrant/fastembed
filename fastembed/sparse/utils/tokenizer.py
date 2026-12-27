@@ -9,7 +9,8 @@ from fastembed.common.utils import get_all_marks
 
 @cache
 def _word_pattern() -> re.Pattern[str]:
-    return re.compile(rf"[\w{get_all_marks()}]+")
+    # starts with a word character, so that marks alone are not a token
+    return re.compile(rf"\w[\w{get_all_marks()}]*")
 
 
 class SimpleTokenizer:
