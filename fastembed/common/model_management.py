@@ -15,12 +15,7 @@ import requests
 from huggingface_hub import constants, list_repo_tree, model_info, snapshot_download
 from huggingface_hub.file_download import repo_folder_name
 from huggingface_hub.hf_api import RepoFile
-from huggingface_hub.utils import (
-    HFValidationError,
-    RepositoryNotFoundError,
-    disable_progress_bars,
-    enable_progress_bars,
-)
+from huggingface_hub.utils import HFValidationError, RepositoryNotFoundError
 from loguru import logger
 from tqdm import tqdm
 
@@ -30,6 +25,14 @@ from fastembed.common.onnx_external_data import link_external_data
 T = TypeVar("T", bound=BaseModelDescription)
 
 _DOWNLOAD_CHUNK_SIZE = 256 * 1024
+
+
+class _QuietProgress(tqdm):
+    """Silence a cached snapshot without changing the Hub's process-wide settings."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        kwargs["disable"] = True
+        super().__init__(*args, **kwargs)
 
 
 def _hf_transport_errors() -> tuple[type[Exception], ...]:
@@ -309,7 +312,7 @@ class ModelManagement(Generic[T]):
         metadata_file = snapshot_dir / cls.METADATA_FILE
 
         if local_files_only:
-            disable_progress_bars()
+            kwargs.setdefault("tqdm_class", _QuietProgress)
             # a canonical directory can exist yet hold no usable snapshot, e.g. when an
             # earlier download was interrupted, so fall back on failure rather than on
             # the directory being absent
@@ -419,7 +422,7 @@ class ModelManagement(Generic[T]):
             )
 
         if verified_metadata:
-            disable_progress_bars()
+            kwargs.setdefault("tqdm_class", _QuietProgress)
 
         result = snapshot_download(
             repo_id=hf_source_repo,
@@ -691,8 +694,6 @@ class ModelManagement(Generic[T]):
                 force_download = True
             except Exception:  # noqa: BLE001, S110
                 pass
-            finally:
-                enable_progress_bars()
 
         if optional:
             if local_files_only or not hf_source:
@@ -708,8 +709,6 @@ class ModelManagement(Generic[T]):
                 )
             except _HF_DOWNLOAD_ERRORS as error:
                 raise ValueError(f"Could not download {hf_source}: {error}") from error
-            finally:
-                enable_progress_bars()
             return cls._link_onnx_external_data(model, model_dir)
 
         sleep = 3.0
@@ -740,8 +739,6 @@ class ModelManagement(Generic[T]):
                         f"Could not download model from HuggingFace: {e} "
                         "Falling back to other sources."
                     )
-                finally:
-                    enable_progress_bars()
             if url_source or local_files_only:
                 try:
                     return cls.retrieve_model_gcs(
