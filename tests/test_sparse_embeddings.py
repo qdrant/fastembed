@@ -341,6 +341,16 @@ def test_bm25_updated_stopwords_apply_to_cached_tokens_and_workers(tmp_path, sou
     assert [doc.indices.tolist() for doc in parallel] == [expected, expected]
 
 
+def test_bm25_in_place_union_keeps_stopword_references_live(tmp_path) -> None:
+    model = Bm25("Qdrant/bm25", disable_stemmer=True, specific_model_path=str(tmp_path))
+    words = model.stopwords
+    model.stopwords |= {"Blue"}
+    words.add("Red")
+
+    assert model.stopwords is words
+    assert model._stem(["red", "blue", "green"]) == ["green"]
+
+
 def test_stem_cache_skips_overlong_tokens() -> None:
     model = Bm25("Qdrant/bm25", language="english")
 

@@ -215,6 +215,9 @@ class Bm25(SparseTextEmbeddingBase):
 
     @stopwords.setter
     def stopwords(self, words: set[str]) -> None:
+        # Augmented assignment writes the mutated set back through this setter.
+        if words is getattr(self, "_stopwords", None):
+            return
         self._stopwords = _Stopwords(word.lower() for word in words)
 
     @classmethod
