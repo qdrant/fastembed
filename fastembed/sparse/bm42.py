@@ -13,7 +13,7 @@ from fastembed.common.model_description import ModelSource, SparseModelDescripti
 from fastembed.common.onnx_model import OnnxOutputContext
 from fastembed.common.preprocessor_utils import load_tokenizer
 from fastembed.common.types import Device
-from fastembed.common.utils import define_cache_dir
+from fastembed.common.utils import define_cache_dir, first_token_pooling
 from fastembed.sparse.sparse_embedding_base import (
     SparseEmbedding,
     SparseTextEmbeddingBase,
@@ -254,8 +254,11 @@ class Bm42(SparseTextEmbeddingBase, OnnxTextModel[SparseEmbedding]):
 
         token_ids_batch = output.input_ids.astype(int)
 
-        # attention_value shape: (batch_size, num_heads, num_tokens, num_tokens)
-        pooled_attention = np.mean(output.model_output[:, :, 0], axis=1) * output.attention_mask
+        # Move the query-token axis before the heads to select each document's CLS row.
+        cls_attention = first_token_pooling(
+            output.model_output.swapaxes(1, 2), output.attention_mask
+        )
+        pooled_attention = np.mean(cls_attention, axis=1) * output.attention_mask
 
         for document_token_ids, attention_value in zip(token_ids_batch, pooled_attention):
             document_tokens_with_ids = (
