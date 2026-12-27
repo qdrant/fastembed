@@ -306,15 +306,28 @@ def test_stem_case_insensitive_stopwords(model_cache) -> None:
         bm25_instance.punctuation = original_punctuation
 
 
-def test_bm25_updated_stopwords_apply_to_cached_tokens_and_workers(tmp_path) -> None:
-    model = Bm25(
-        "Qdrant/bm25", stopwords={"red"}, disable_stemmer=True, specific_model_path=str(tmp_path)
-    )
+@pytest.mark.parametrize("source", ["replacement", "in_place", "file"])
+def test_bm25_updated_stopwords_apply_to_cached_tokens_and_workers(tmp_path, source: str) -> None:
     text = "RED blue"
-    assert next(iter(model.embed(text))).indices.tolist() == [Bm25.compute_token_id("blue")]
+    if source == "file":
+        (tmp_path / "english.txt").write_text("BlUe\n", encoding="utf-8")
+        model = Bm25("Qdrant/bm25", specific_model_path=str(tmp_path))
+    else:
+        model = Bm25(
+            "Qdrant/bm25",
+            stopwords={"red"},
+            disable_stemmer=True,
+            specific_model_path=str(tmp_path),
+        )
+        assert next(iter(model.embed(text))).indices.tolist() == [Bm25.compute_token_id("blue")]
 
-    # Both terms have been seen. The new filter should swap which one survives.
-    model.stopwords = {"blue"}
+        # Both terms have been seen. The new filter should swap which one survives.
+        if source == "replacement":
+            model.stopwords = {"BLUE"}
+        else:
+            model.stopwords.remove("red")
+            model.stopwords.add("Blue")
+
     expected = [Bm25.compute_token_id("red")]
     assert next(iter(model.query_embed(text))).indices.tolist() == expected
     assert next(iter(model.embed(text))).indices.tolist() == expected

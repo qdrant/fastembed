@@ -79,6 +79,19 @@ supported_bm25_models: list[SparseModelDescription] = [
 TOKEN_CACHE_SIZE = 1 << 16
 
 
+class _Stopwords(set[str]):
+    """Normalize additions on write, keeping membership checks cheap for every token."""
+
+    def add(self, word: str, /) -> None:
+        super().add(word.lower())
+
+    def update(self, *groups: Iterable[str]) -> None:
+        super().update(word.lower() for group in groups for word in group)
+
+    def symmetric_difference_update(self, other: Iterable[str], /) -> None:
+        super().symmetric_difference_update({word.lower() for word in other})
+
+
 class Bm25(SparseTextEmbeddingBase):
     """Implements traditional BM25 in a form of sparse embeddings.
     Uses a count of tokens in the document to evaluate the importance of the token.
@@ -166,9 +179,8 @@ class Bm25(SparseTextEmbeddingBase):
         self.punctuation = set(get_all_punctuation())
         self.disable_stemmer = disable_stemmer
 
-        self.stopwords: set[str]
         if stopwords is not None:
-            self.stopwords = {word.lower() for word in stopwords}
+            self.stopwords = stopwords
         elif disable_stemmer:
             self.stopwords = set()
         else:
@@ -186,6 +198,14 @@ class Bm25(SparseTextEmbeddingBase):
         # words repeat across documents: remember what each token stems to and each stem's id
         self._cached_stem = lru_cache(maxsize=TOKEN_CACHE_SIZE)(self._stem_token)
         self._cached_token_id = lru_cache(maxsize=TOKEN_CACHE_SIZE)(self.compute_token_id)
+
+    @property
+    def stopwords(self) -> set[str]:
+        return self._stopwords
+
+    @stopwords.setter
+    def stopwords(self, words: set[str]) -> None:
+        self._stopwords = _Stopwords(word.lower() for word in words)
 
     @classmethod
     def _list_supported_models(cls) -> list[SparseModelDescription]:
@@ -245,7 +265,7 @@ class Bm25(SparseTextEmbeddingBase):
                 "token_max_length": self.token_max_length,
                 "disable_stemmer": self.disable_stemmer,
                 "stemmer": self._custom_stemmer,
-                "stopwords": self.stopwords,
+                "stopwords": set(self.stopwords),
                 "local_files_only": local_files_only,
                 "specific_model_path": specific_model_path,
             }
