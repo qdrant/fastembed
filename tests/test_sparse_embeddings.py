@@ -351,6 +351,31 @@ def test_bm25_in_place_union_keeps_stopword_references_live(tmp_path) -> None:
     assert model._stem(["red", "blue", "green"]) == ["green"]
 
 
+@pytest.mark.parametrize("operation", ["remove", "discard", "difference_update", "subtract"])
+def test_bm25_can_undo_mixed_case_stopword_addition(tmp_path, operation: str) -> None:
+    model = Bm25("Qdrant/bm25", disable_stemmer=True, specific_model_path=str(tmp_path))
+    model.stopwords.add("Blue")
+    assert model._stem(["blue"]) == []
+    if operation == "subtract":
+        model.stopwords -= {"Blue"}
+    elif operation == "difference_update":
+        model.stopwords.difference_update({"Blue"})
+    elif operation == "discard":
+        model.stopwords.discard("Blue")
+    else:
+        model.stopwords.remove("Blue")
+    assert model._stem(["blue"]) == ["blue"]
+
+
+def test_bm25_reassigned_stopword_set_stays_live(tmp_path) -> None:
+    model = Bm25("Qdrant/bm25", disable_stemmer=True, specific_model_path=str(tmp_path))
+    words = {"Red"}
+    model.stopwords = words
+    assert model._stem(["blue", "red"]) == ["blue"]
+    words.add("Blue")
+    assert model._stem(["blue", "red"]) == []
+
+
 def test_stem_cache_skips_overlong_tokens() -> None:
     model = Bm25("Qdrant/bm25", language="english")
 

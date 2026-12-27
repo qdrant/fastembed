@@ -1,10 +1,9 @@
 from collections import Counter
 from collections.abc import Iterable
-from collections.abc import Set as AbstractSet
 from functools import lru_cache
 from multiprocessing import get_all_start_methods
 from pathlib import Path
-from typing import Any, Protocol, Self
+from typing import Any, Protocol
 
 import mmh3
 import numpy as np
@@ -78,28 +77,6 @@ supported_bm25_models: list[SparseModelDescription] = [
 
 # entries per cache of a Bm25 instance, the least recently used go first
 TOKEN_CACHE_SIZE = 1 << 16
-
-
-class _Stopwords(set[str]):
-    """Normalize additions on write, keeping membership checks cheap for every token."""
-
-    def add(self, word: str, /) -> None:
-        super().add(word.lower())
-
-    def update(self, *groups: Iterable[str]) -> None:
-        super().update(word.lower() for group in groups for word in group)
-
-    def symmetric_difference_update(self, other: Iterable[str], /) -> None:
-        super().symmetric_difference_update({word.lower() for word in other})
-
-    # Match typeshed’s set in-place signatures. Unlike | and ^, these cannot widen the element type.
-    def __ior__(self, other: AbstractSet[str], /) -> Self:  # type: ignore[override,misc]
-        self.update(other)
-        return self
-
-    def __ixor__(self, other: AbstractSet[str], /) -> Self:  # type: ignore[override,misc]
-        self.symmetric_difference_update(other)
-        return self
 
 
 class Bm25(SparseTextEmbeddingBase):
@@ -189,8 +166,10 @@ class Bm25(SparseTextEmbeddingBase):
         self.punctuation = set(get_all_punctuation())
         self.disable_stemmer = disable_stemmer
 
+        self._stopword_cache: tuple[set[str], set[str]] = (set(), set())
+        self.stopwords: set[str]
         if stopwords is not None:
-            self.stopwords = stopwords
+            self.stopwords = {word.lower() for word in stopwords}
         elif disable_stemmer:
             self.stopwords = set()
         else:
@@ -209,16 +188,15 @@ class Bm25(SparseTextEmbeddingBase):
         self._cached_stem = lru_cache(maxsize=TOKEN_CACHE_SIZE)(self._stem_token)
         self._cached_token_id = lru_cache(maxsize=TOKEN_CACHE_SIZE)(self.compute_token_id)
 
-    @property
-    def stopwords(self) -> set[str]:
-        return self._stopwords
-
-    @stopwords.setter
-    def stopwords(self, words: set[str]) -> None:
-        # Augmented assignment writes the mutated set back through this setter.
-        if words is getattr(self, "_stopwords", None):
-            return
-        self._stopwords = _Stopwords(word.lower() for word in words)
+    def _normalized_stopwords(self) -> set[str]:
+        # The public set can be edited in place. Compare by value once per batch
+        # so repeated queries can reuse the filter without lowercasing every word.
+        previous, normalized = self._stopword_cache
+        if previous != self.stopwords:
+            snapshot = self.stopwords.copy()
+            normalized = {word.lower() for word in snapshot}
+            self._stopword_cache = snapshot, normalized
+        return normalized
 
     @classmethod
     def _list_supported_models(cls) -> list[SparseModelDescription]:
@@ -322,15 +300,15 @@ class Bm25(SparseTextEmbeddingBase):
             specific_model_path=self._specific_model_path,
         )
 
-    def _stem(self, tokens: list[str]) -> list[str]:
-        # Filter against the current sets even on a cache hit. Only the
-        # stem of a normalized token is independent of the stopword list.
+    def _stem(self, tokens: list[str], stopwords: set[str] | None = None) -> list[str]:
+        if stopwords is None:
+            stopwords = self._normalized_stopwords()
         result: list[str] = []
         for token in tokens:
             if len(token) > self.token_max_length or token in self.punctuation:
                 continue
             lower_token = token.lower()
-            if lower_token in self.stopwords:
+            if lower_token in stopwords:
                 continue
             if stemmed := self._cached_stem(lower_token):
                 result.append(stemmed)
@@ -344,10 +322,11 @@ class Bm25(SparseTextEmbeddingBase):
         documents: list[str],
     ) -> list[SparseEmbedding]:
         embeddings: list[SparseEmbedding] = []
+        stopwords = self._normalized_stopwords()
         for document in documents:
             document = remove_non_alphanumeric(document)
             tokens = self.tokenizer.tokenize(document)
-            stemmed_tokens = self._stem(tokens)
+            stemmed_tokens = self._stem(tokens, stopwords)
             token_id2value = self._term_frequency(stemmed_tokens)
             embeddings.append(SparseEmbedding.from_dict(token_id2value))
         return embeddings
@@ -392,14 +371,16 @@ class Bm25(SparseTextEmbeddingBase):
     def query_embed(self, query: str | Iterable[str], **kwargs: Any) -> Iterable[SparseEmbedding]:
         """To emulate BM25 behaviour, we don't need to use weights in the query, and
         it's enough to just hash the tokens and assign a weight of 1.0 to them.
+        Each query iterator uses the stopwords in effect when iteration begins.
         """
         if isinstance(query, str):
             query = [query]
 
+        stopwords = self._normalized_stopwords()
         for text in query:
             text = remove_non_alphanumeric(text)
             tokens = self.tokenizer.tokenize(text)
-            stemmed_tokens = self._stem(tokens)
+            stemmed_tokens = self._stem(tokens, stopwords)
             token_ids = np.array(
                 list({self.compute_token_id(token) for token in stemmed_tokens}),
                 dtype=np.int64,
