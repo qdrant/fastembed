@@ -63,7 +63,32 @@ class TextEmbedding(TextEmbeddingBase):
         size_in_gb: float = 0.0,
         additional_files: list[str] | None = None,
         output_name: str | None = None,
+        max_length: int | None = None,
     ) -> None:
+        """Registers an ONNX text embedding model which is not in the list of supported models.
+
+        Args:
+            model (str): The name to register the model under, used as `model_name` later.
+            pooling (PoolingType): How token embeddings are pooled into one embedding.
+            normalization (bool): Whether embeddings are normalized to unit length.
+            sources (ModelSource): Where the model files are downloaded from.
+            dim (int): The size of the embeddings.
+            model_file (str): The path of the ONNX file in the model repository.
+            description (str): A description of the model.
+            license (str): The license of the model.
+            size_in_gb (float): The size of the model files.
+            additional_files (list[str], optional): Other files the model needs, e.g. external
+                ONNX data.
+            output_name (str, optional): The ONNX output to read embeddings from, the first
+                output by default.
+            max_length (int, optional): Caps the number of tokens a text is truncated to. The
+                limit from the model's tokenizer_config.json applies otherwise, and the cap can
+                only lower it, e.g. to the sequence length the model was trained at.
+
+        Raises:
+            ValueError: If a model with this name is already registered, or `max_length` is not
+                positive.
+        """
         registered_models = cls._list_supported_models()
         for registered_model in registered_models:
             if model.lower() == registered_model.model.lower():
@@ -82,6 +107,7 @@ class TextEmbedding(TextEmbeddingBase):
                 license=license,
                 size_in_GB=size_in_gb,
                 additional_files=additional_files or [],
+                max_length=max_length,
             ),
             pooling=pooling,
             normalization=normalization,

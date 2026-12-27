@@ -210,6 +210,23 @@ def test_max_context_resolution(make_model_dir, model_max_length, max_length, ex
 
 
 @pytest.mark.parametrize(
+    "max_length,expected",
+    [
+        (None, 512),  # no cap keeps the limit of tokenizer_config.json
+        (128, 128),
+        (512, 512),
+        (1024, 512),  # the cap can only lower the limit
+    ],
+)
+def test_max_length_caps_the_config_limit(make_model_dir, max_length, expected) -> None:
+    model_dir = make_model_dir(tokenizer_config={"model_max_length": 512, "max_length": None})
+
+    tokenizer, _ = load_tokenizer(model_dir, max_length=max_length)
+
+    assert tokenizer.truncation["max_length"] == expected
+
+
+@pytest.mark.parametrize(
     "serialized_direction,truncation_side,expected",
     [
         (None, None, "right"),

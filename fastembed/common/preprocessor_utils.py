@@ -75,7 +75,16 @@ def _resolve_max_context(tokenizer_config: dict[str, Any], model_dir: Path) -> i
     return min(candidates)
 
 
-def load_tokenizer(model_dir: Path) -> tuple[CompatTokenizer, dict[str, int]]:
+def load_tokenizer(
+    model_dir: Path, max_length: int | None = None
+) -> tuple[CompatTokenizer, dict[str, int]]:
+    """Load tokenizer.json with the truncation and padding settings of the model directory.
+
+    Args:
+        model_dir: The directory with tokenizer.json and tokenizer_config.json.
+        max_length: An extra cap on the truncation limit read from tokenizer_config.json. It
+            can only lower the limit, e.g. to the sequence length a model was trained at.
+    """
     tokenizer_path = model_dir / "tokenizer.json"
     if not tokenizer_path.exists():
         raise ValueError(f"Could not find tokenizer.json in {model_dir}")
@@ -95,6 +104,8 @@ def load_tokenizer(model_dir: Path) -> tuple[CompatTokenizer, dict[str, int]]:
         tokenizer_config = json.load(tokenizer_config_file)
 
     max_context = _resolve_max_context(tokenizer_config, model_dir)
+    if max_length is not None:
+        max_context = min(max_context, max_length)
 
     tokens_map = load_special_tokens(model_dir)
 

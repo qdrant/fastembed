@@ -14,7 +14,11 @@ from fastembed.common.onnx_model import OnnxOutputContext
 from fastembed.common.utils import last_token_pooling, mean_pooling, normalize
 from fastembed.rerank.cross_encoder import TextCrossEncoder
 from fastembed.rerank.cross_encoder.custom_text_cross_encoder import CustomTextCrossEncoder
-from fastembed.text.custom_text_embedding import CustomTextEmbedding, PostprocessingConfig
+from fastembed.text.custom_text_embedding import (
+    CustomTextEmbedding,
+    CustomTextEmbeddingWorker,
+    PostprocessingConfig,
+)
 from fastembed.text.text_embedding import TextEmbedding
 from tests.utils import delete_model_cache
 
@@ -192,6 +196,86 @@ def test_cross_encoder_custom_model_parallel_processing():
     scores = np.stack(list(model.rerank_pairs(pairs, batch_size=10, parallel=2)), axis=0)
 
     assert scores.shape == (len(pairs),)
+
+    if is_ci:
+        delete_model_cache(model.model._model_dir)
+
+
+def test_add_custom_model_stores_max_length():
+    for model_name, max_length in (("org/capped", 16), ("org/uncapped", None)):
+        TextEmbedding.add_custom_model(
+            model_name,
+            pooling=PoolingType.MEAN,
+            normalization=True,
+            sources=ModelSource(hf="artificial"),
+            dim=5,
+            max_length=max_length,
+        )
+
+    assert [model.max_length for model in CustomTextEmbedding.SUPPORTED_MODELS] == [16, None]
+
+
+@pytest.mark.parametrize("max_length", [0, -1])
+def test_add_custom_model_rejects_non_positive_max_length(max_length):
+    with pytest.raises(ValueError, match="max_length"):
+        TextEmbedding.add_custom_model(
+            "org/model",
+            pooling=PoolingType.MEAN,
+            normalization=True,
+            sources=ModelSource(hf="artificial"),
+            dim=5,
+            max_length=max_length,
+        )
+
+    assert CustomTextEmbedding.SUPPORTED_MODELS == []
+
+
+def test_text_custom_model_max_length():
+    is_ci = os.getenv("CI")
+    model_name = "intfloat/multilingual-e5-small"
+    capped_name = f"{model_name}-max-length-16"
+    cap = 16
+    # the same files registered twice, once without and once with a cap
+    for name, max_length in ((model_name, None), (capped_name, cap)):
+        TextEmbedding.add_custom_model(
+            name,
+            pooling=PoolingType.MEAN,
+            normalization=True,
+            sources=ModelSource(hf=model_name),
+            dim=384,
+            size_in_gb=0.47,
+            max_length=max_length,
+        )
+
+    model = TextEmbedding(model_name)
+    capped = TextEmbedding(capped_name)
+    short_doc = "hello world"
+    long_doc = " ".join(["fastembed is a lightweight library maintained by qdrant"] * 50)
+
+    assert model.model.tokenizer.truncation["max_length"] == 512
+    assert capped.model.tokenizer.truncation["max_length"] == cap
+    assert capped.token_count(long_doc) == cap
+    assert model.token_count(long_doc) > cap
+
+    embeddings = np.stack(list(model.embed([short_doc, long_doc])), axis=0)
+    capped_embeddings = np.stack(list(capped.embed([short_doc, long_doc])), axis=0)
+    # a text within the cap is unaffected, a longer one is truncated
+    assert np.allclose(embeddings[0], capped_embeddings[0], atol=1e-5)
+    assert not np.allclose(embeddings[1], capped_embeddings[1], atol=1e-3)
+
+    docs = [short_doc, long_doc] * 10
+    sequential = np.stack(list(capped.embed(docs, batch_size=4)), axis=0)
+    parallel = np.stack(list(capped.embed(docs, batch_size=4, parallel=2)), axis=0)
+    assert np.allclose(sequential, parallel, atol=1e-5)
+    assert np.allclose(parallel[1], capped_embeddings[1], atol=1e-5)
+
+    # spawned workers start with an empty registry and rebuild the model from the description
+    # `_get_worker_init_kwargs` sends, so the cap has to travel inside that description
+    worker_init_kwargs = capped.model._get_worker_init_kwargs()
+    CustomTextEmbedding.SUPPORTED_MODELS = []
+    CustomTextEmbedding.POSTPROCESSING_MAPPING = {}
+    worker = CustomTextEmbeddingWorker(capped_name, capped.model.cache_dir, **worker_init_kwargs)
+    assert worker.model.tokenizer.truncation["max_length"] == cap
 
     if is_ci:
         delete_model_cache(model.model._model_dir)
