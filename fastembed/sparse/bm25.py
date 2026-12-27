@@ -146,9 +146,6 @@ class Bm25(SparseTextEmbeddingBase):
         self.language = language
 
         self._custom_stemmer = stemmer
-        self._custom_stopwords = (
-            {word.lower() for word in stopwords} if stopwords is not None else None
-        )
 
         self.k = k
         self.b = b
@@ -170,8 +167,8 @@ class Bm25(SparseTextEmbeddingBase):
         self.disable_stemmer = disable_stemmer
 
         self.stopwords: set[str]
-        if self._custom_stopwords is not None:
-            self.stopwords = self._custom_stopwords
+        if stopwords is not None:
+            self.stopwords = {word.lower() for word in stopwords}
         elif disable_stemmer:
             self.stopwords = set()
         else:
@@ -248,7 +245,7 @@ class Bm25(SparseTextEmbeddingBase):
                 "token_max_length": self.token_max_length,
                 "disable_stemmer": self.disable_stemmer,
                 "stemmer": self._custom_stemmer,
-                "stopwords": self._custom_stopwords,
+                "stopwords": self.stopwords,
                 "local_files_only": local_files_only,
                 "specific_model_path": specific_model_path,
             }
@@ -293,24 +290,20 @@ class Bm25(SparseTextEmbeddingBase):
         )
 
     def _stem(self, tokens: list[str]) -> list[str]:
-        # overlong tokens stay out of the cache, which caps entries, not their size
-        max_length = self.token_max_length
-        return [
-            stemmed
-            for token in tokens
-            if len(token) <= max_length and (stemmed := self._cached_stem(token))
-        ]
+        # Filter against the current sets even on a cache hit. Only the
+        # stem of a normalized token is independent of the stopword list.
+        result: list[str] = []
+        for token in tokens:
+            if len(token) > self.token_max_length or token in self.punctuation:
+                continue
+            lower_token = token.lower()
+            if lower_token in self.stopwords:
+                continue
+            if stemmed := self._cached_stem(lower_token):
+                result.append(stemmed)
+        return result
 
-    def _stem_token(self, token: str) -> str:
-        """The stemmed token, or "" for a token that doesn't count."""
-        lower_token = token.lower()
-
-        if token in self.punctuation:
-            return ""
-
-        if lower_token in self.stopwords:
-            return ""
-
+    def _stem_token(self, lower_token: str) -> str:
         return self.stemmer.stem_word(lower_token) if self.stemmer is not None else lower_token
 
     def raw_embed(

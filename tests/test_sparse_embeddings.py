@@ -306,6 +306,22 @@ def test_stem_case_insensitive_stopwords(model_cache) -> None:
         bm25_instance.punctuation = original_punctuation
 
 
+def test_bm25_updated_stopwords_apply_to_cached_tokens_and_workers(tmp_path) -> None:
+    model = Bm25(
+        "Qdrant/bm25", stopwords={"red"}, disable_stemmer=True, specific_model_path=str(tmp_path)
+    )
+    text = "RED blue"
+    assert next(iter(model.embed(text))).indices.tolist() == [Bm25.compute_token_id("blue")]
+
+    # Both terms have been seen. The new filter should swap which one survives.
+    model.stopwords = {"blue"}
+    expected = [Bm25.compute_token_id("red")]
+    assert next(iter(model.query_embed(text))).indices.tolist() == expected
+    assert next(iter(model.embed(text))).indices.tolist() == expected
+    parallel = list(model.embed([text, text], batch_size=1, parallel=2))
+    assert [doc.indices.tolist() for doc in parallel] == [expected, expected]
+
+
 def test_stem_cache_skips_overlong_tokens() -> None:
     model = Bm25("Qdrant/bm25", language="english")
 
