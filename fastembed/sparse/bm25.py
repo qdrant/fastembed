@@ -1,9 +1,10 @@
 from collections import Counter
 from collections.abc import Iterable
+from collections.abc import Set as AbstractSet
 from functools import lru_cache
 from multiprocessing import get_all_start_methods
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, Self
 
 import mmh3
 import numpy as np
@@ -90,6 +91,15 @@ class _Stopwords(set[str]):
 
     def symmetric_difference_update(self, other: Iterable[str], /) -> None:
         super().symmetric_difference_update({word.lower() for word in other})
+
+    # Match typeshed’s set in-place signatures. Unlike | and ^, these cannot widen the element type.
+    def __ior__(self, other: AbstractSet[str], /) -> Self:  # type: ignore[override,misc]
+        self.update(other)
+        return self
+
+    def __ixor__(self, other: AbstractSet[str], /) -> Self:  # type: ignore[override,misc]
+        self.symmetric_difference_update(other)
+        return self
 
 
 class Bm25(SparseTextEmbeddingBase):

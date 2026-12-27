@@ -306,7 +306,7 @@ def test_stem_case_insensitive_stopwords(model_cache) -> None:
         bm25_instance.punctuation = original_punctuation
 
 
-@pytest.mark.parametrize("source", ["replacement", "in_place", "file"])
+@pytest.mark.parametrize("source", ["replacement", "in_place", "file", "union", "xor"])
 def test_bm25_updated_stopwords_apply_to_cached_tokens_and_workers(tmp_path, source: str) -> None:
     text = "RED blue"
     if source == "file":
@@ -326,7 +326,13 @@ def test_bm25_updated_stopwords_apply_to_cached_tokens_and_workers(tmp_path, sou
             model.stopwords = {"BLUE"}
         else:
             model.stopwords.remove("red")
-            model.stopwords.add("Blue")
+            words = model.stopwords
+            if source == "union":
+                words |= {"Blue"}
+            elif source == "xor":
+                words ^= {"Blue"}
+            else:
+                words.add("Blue")
 
     expected = [Bm25.compute_token_id("red")]
     assert next(iter(model.query_embed(text))).indices.tolist() == expected
