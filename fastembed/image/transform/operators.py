@@ -95,10 +95,10 @@ class PadtoSquare(Transform):
     def __init__(
         self,
         size: int,
-        fill_color: str | int | tuple[int, ...],
+        fill_color: str | int | list[int] | tuple[int, ...],
     ):
         self.size = size
-        self.fill_color = fill_color
+        self.fill_color = tuple(fill_color) if isinstance(fill_color, list) else fill_color
 
     def __call__(self, images: list[Image.Image]) -> list[Image.Image]:
         return [
