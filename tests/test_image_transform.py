@@ -118,10 +118,23 @@ def colmodernvbert_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> M
 
 
 @pytest.mark.parametrize(
-    "processor, expected_seq_len, expected_size",
+    "processor, standalone, expected_seq_len, expected_size",
     [
-        (None, 64, 8),
-        ({"image_seq_len": 12}, 12, 8),
+        (None, {"max_image_size": {"longest_edge": 8}}, 64, 8),
+        (None, {}, 64, 512),
+        (None, {"max_image_size": None}, 64, 512),
+        ({"image_seq_len": 12}, {"max_image_size": {"longest_edge": 8}}, 12, 8),
+        (
+            {
+                "image_processor": {
+                    "image_processor_type": "Idefics3ImageProcessor",
+                    "max_image_size": None,
+                },
+            },
+            {"max_image_size": {"longest_edge": 8}},
+            64,
+            512,
+        ),
         (
             {
                 "image_seq_len": 16,
@@ -130,6 +143,7 @@ def colmodernvbert_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> M
                     "max_image_size": {"longest_edge": 4},
                 },
             },
+            {"max_image_size": {"longest_edge": 8}},
             16,
             4,
         ),
@@ -139,11 +153,12 @@ def test_colmodernvbert_local_image_config(
     tmp_path: Path,
     colmodernvbert_session: Mock,
     processor: dict | None,
+    standalone: dict,
     expected_seq_len: int,
     expected_size: int,
 ) -> None:
     (tmp_path / "preprocessor_config.json").write_text(
-        '{"image_processor_type": "Idefics3ImageProcessor", "max_image_size": {"longest_edge": 8}}'
+        json.dumps({"image_processor_type": "Idefics3ImageProcessor", **standalone})
     )
     if processor is not None:
         (tmp_path / "processor_config.json").write_text(json.dumps(processor))
@@ -154,6 +169,18 @@ def test_colmodernvbert_local_image_config(
     list(model.embed_image(Image.new("RGB", (6, 6))))
     pixels = colmodernvbert_session.run.call_args.args[1]["pixel_values"]
     assert pixels.shape == (1, 1, 3, expected_size, expected_size)
+
+
+@pytest.mark.parametrize("size", [False, 0, "", []])
+def test_invalid_max_image_size(
+    tmp_path: Path, colmodernvbert_session: Mock, size: object
+) -> None:
+    config = {"max_image_size": size}
+    (tmp_path / "preprocessor_config.json").write_text(json.dumps(config))
+    with pytest.raises(AttributeError):
+        ColModernVBERT("Qdrant/colmodernvbert", specific_model_path=str(tmp_path))
+    with pytest.raises(AttributeError):
+        Compose.from_config({"image_processor_type": "Idefics3ImageProcessor", **config})
 
 
 def test_lazy_multimodal_text_retries_after_image_processor_failure(

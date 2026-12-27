@@ -14,6 +14,7 @@ from fastembed.common.onnx_model import OnnxOutputContext
 from fastembed.common.preprocessor_utils import load_preprocessor_config
 from fastembed.common.types import NumpyArray, OnnxProvider
 from fastembed.common.utils import define_cache_dir, iter_batch
+from fastembed.image.transform.operators import get_max_image_size
 from fastembed.late_interaction_multimodal.late_interaction_multimodal_embedding_base import (
     LateInteractionMultimodalEmbeddingBase,
 )
@@ -150,9 +151,7 @@ class ColModernVBERT(LateInteractionMultimodalEmbeddingBase, OnnxMultimodalModel
         self.image_seq_len = processor_config.get("image_seq_len", 64)
 
         preprocessor_config = load_preprocessor_config(self._model_dir, processor_config)
-        self.max_image_size = preprocessor_config.get("max_image_size", {}).get(
-            "longest_edge", 512
-        )
+        self.max_image_size = get_max_image_size(preprocessor_config)
 
         # Load model configuration
         config_path = self._model_dir / "config.json"
