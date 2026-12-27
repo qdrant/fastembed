@@ -66,6 +66,13 @@ def test_muvera_fills_from_nearest_occupied_cluster():
     )
 
 
+@pytest.mark.parametrize("dtype", [np.uint8, np.int32, np.uint64])
+def test_hamming_distance_matrix_uses_id_width(dtype):
+    ids = np.array([0, 1, 7], dtype=dtype)
+    np.testing.assert_array_equal(hamming_distance_matrix(ids), [[0, 1, 3], [1, 0, 2], [3, 2, 0]])
+    assert hamming_distance_matrix(ids[:0]).shape == (0, 0)
+
+
 @pytest.mark.parametrize("k_sim", [1, 5, 8])
 def test_muvera_fills_match_full_matrix_reference(k_sim):
     n = 2**k_sim
