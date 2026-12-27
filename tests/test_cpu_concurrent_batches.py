@@ -28,14 +28,13 @@ class DummyModel(OnnxTextModel[int]):
     def __init__(self, *, providers=None, fail_on=None):
         super().__init__()
         self.model = FakeSession(providers)
-        self.tokenizer = object()  # avoid loading any real model files
         self.fail_on = fail_on
         self.calls = []
         self.batches = []
         self.lock = threading.Lock()
 
-    def _token_count(self, text, **kwargs):
-        return len(text)
+    def _token_counts(self, texts, batch_size=256):
+        return [len(text) for text in texts]
 
     def _get_worker_class(self):
         raise NotImplementedError
@@ -79,6 +78,15 @@ def test_order_and_values_match_existing_serial_path():
     assert serial == concurrent == list(range(20))
 
 
+@pytest.mark.parametrize("docs", ["7", ["7"]])
+def test_single_text_skips_worker_pool(monkeypatch, docs):
+    def unexpected_pool(*args, **kwargs):
+        pytest.fail("single text should use direct inference")
+
+    monkeypatch.setattr("fastembed.text.onnx_text_model.ThreadPoolExecutor", unexpected_pool)
+    assert encode(DummyModel(), docs, inference_workers=3) == [7]
+
+
 def test_concurrent_workers_actually_overlap():
     """Require a second inference batch to start before the first finishes."""
     first_running = threading.Event()
@@ -101,9 +109,9 @@ def test_concurrent_workers_actually_overlap():
             return super().onnx_embed(documents, **kwargs)
 
     docs = [str(i) for i in range(12)]
-    assert encode(
-        ConcurrentProbeModel(), docs, inference_workers=2, batch_size=2
-    ) == list(range(12))
+    assert encode(ConcurrentProbeModel(), docs, inference_workers=2, batch_size=2) == list(
+        range(12)
+    )
     assert first_running.is_set() and second_running.is_set()
 
 
@@ -207,7 +215,7 @@ def test_early_close_cancels_queued_batches(monkeypatch):
 
     monkeypatch.setattr(target, "ThreadPoolExecutor", RecordedExecutor)
     model = DummyModel()
-    monkeypatch.setattr(model, "_token_count", lambda text: 1)
+    monkeypatch.setattr(model, "_token_counts", lambda texts: [1] * len(texts))
     output = model._embed_documents(
         model_name="dummy",
         cache_dir=".",

@@ -110,6 +110,7 @@ class OnnxImageModel(OnnxModel[T]):
         extra_session_options: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> Iterable[T]:
+        parallel = self._resolve_parallel(parallel)
         is_small = False
 
         if isinstance(images, (str, Path, Image.Image)):

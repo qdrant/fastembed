@@ -234,6 +234,8 @@ class IfSplade(SparseTextEmbeddingBase, OnnxTextModel[SparseEmbedding]):
 
 
 class IfSpladeEmbeddingWorker(TextEmbeddingWorker[SparseEmbedding]):
+    post_process = True
+
     def init_embedding(self, model_name: str, cache_dir: str, **kwargs: Any) -> IfSplade:
         return IfSplade(
             model_name=model_name,

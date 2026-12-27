@@ -5,10 +5,11 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 from py_rust_stemmers import SnowballStemmer
-from tokenizers import Tokenizer
 
 from fastembed.common import OnnxProvider
-from fastembed.common.model_description import ModelSource, SparseModelDescription
+from fastembed.common._tokenizers_compat import CompatTokenizer
+from fastembed.common.coreml import CoreMLMixin
+from fastembed.common.model_description import CoreMLModel, ModelSource, SparseModelDescription
 from fastembed.common.onnx_model import OnnxOutputContext
 from fastembed.common.types import Device
 from fastembed.common.utils import define_cache_dir
@@ -43,6 +44,7 @@ supported_minicoil_models: list[SparseModelDescription] = [
             MINICOIL_VOCAB_FILE,
         ],
         requires_idf=True,
+        coreml=CoreMLModel(),
     ),
 ]
 
@@ -58,7 +60,11 @@ def get_language_by_model_name(model_name: str) -> str:
     return MODEL_TO_LANGUAGE[model_name.lower()]
 
 
-class MiniCOIL(SparseTextEmbeddingBase, OnnxTextModel[SparseEmbedding]):
+class MiniCOIL(
+    CoreMLMixin[SparseEmbedding, SparseModelDescription],
+    SparseTextEmbeddingBase,
+    OnnxTextModel[SparseEmbedding],
+):
     """
         MiniCOIL is a sparse embedding model, that resolves semantic meaning of the words,
         while keeping exact keyword match behavior.
@@ -126,7 +132,7 @@ class MiniCOIL(SparseTextEmbeddingBase, OnnxTextModel[SparseEmbedding]):
         self.avg_len = avg_len
 
         # Initialize class attributes
-        self.tokenizer: Tokenizer | None = None
+        self.tokenizer: CompatTokenizer | None = None
         self.invert_vocab: dict[int, str] = {}
         self.special_tokens: set[str] = set()
         self.special_tokens_ids: set[int] = set()
@@ -145,11 +151,15 @@ class MiniCOIL(SparseTextEmbeddingBase, OnnxTextModel[SparseEmbedding]):
             local_files_only=self._local_files_only,
             specific_model_path=self._specific_model_path,
         )
+        self._init_coreml(kwargs.get("coreml_lengths"))
 
         if not self.lazy_load:
             self.load_onnx_model()
 
     def load_onnx_model(self) -> None:
+        if self._coreml_dir is not None:
+            self._load_coreml_model()
+            return
         self._load_onnx_model(
             model_dir=self._model_dir,
             model_file=self.model_description.model_file,
@@ -383,6 +393,8 @@ class MiniCOIL(SparseTextEmbeddingBase, OnnxTextModel[SparseEmbedding]):
 
 
 class MiniCoilTextEmbeddingWorker(TextEmbeddingWorker[SparseEmbedding]):
+    post_process = True
+
     def init_embedding(self, model_name: str, cache_dir: str, **kwargs: Any) -> MiniCOIL:
         return MiniCOIL(
             model_name=model_name,
