@@ -221,7 +221,9 @@ def resize_ndarray(
         img_hwc = image
 
     # Handle different dtypes
-    if img_hwc.dtype == np.float32 or img_hwc.dtype == np.float64:
+    if np.issubdtype(img_hwc.dtype, np.floating):
+        if img_hwc.dtype == np.float16:
+            img_hwc = img_hwc.astype(np.float32)
         # Assume normalized, scale to 0-255 for PIL
         img_hwc_scaled = (img_hwc * 255).astype(np.uint8)
         pil_img = Image.fromarray(img_hwc_scaled, mode="RGB")
