@@ -35,6 +35,113 @@ def _seed_cache(cache: Path, files: dict[str, bytes], metadata: dict[str, Any]) 
     return snapshot
 
 
+def _seed_hf_snapshot(cache: Path) -> Path:
+    # Real Hub cache layout; the tiny file is only used for cache lookup, not inference.
+    repo_dir = _seed_cache(
+        cache,
+        files={f"snapshots/{REVISION}/model.onnx": b"model fixture"},
+        metadata={},
+    )
+    (repo_dir / "refs").mkdir()
+    (repo_dir / "refs" / "main").write_text(REVISION)
+    return repo_dir / "snapshots" / REVISION
+
+
+@pytest.mark.parametrize("metadata_bytes", [b"", b"{", b"\xff"])
+@pytest.mark.parametrize("entry_point", ["helper", "public"])
+def test_malformed_metadata_reuses_offline_snapshot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    metadata_bytes: bytes,
+    entry_point: str,
+) -> None:
+    snapshot = _seed_hf_snapshot(tmp_path)
+    metadata_file = snapshot.parent.parent / ModelManagement.METADATA_FILE
+    metadata_file.write_bytes(metadata_bytes)
+    online_request = Mock(side_effect=AssertionError("an intact cache needs no online request"))
+    monkeypatch.setattr(model_management, "model_info", online_request)
+    monkeypatch.setattr(model_management, "list_repo_tree", online_request)
+
+    if entry_point == "public":
+        model = BaseModelDescription(
+            model="qdrant/fake-onnx",
+            sources=ModelSource(hf="qdrant/fake-onnx"),
+            model_file="model.onnx",
+            description="Cache fixture",
+            license="Apache-2.0",
+            size_in_GB=0.0,
+        )
+        result = ModelManagement.download_model(model, str(tmp_path), retries=1)
+    else:
+        result = ModelManagement.download_files_from_huggingface(
+            "qdrant/fake-onnx",
+            cache_dir=str(tmp_path),
+            extra_patterns=["model.onnx"],
+            local_files_only=True,
+        )
+
+    assert Path(result) == snapshot
+    assert (snapshot / "model.onnx").read_bytes() == b"model fixture"
+    assert metadata_file.read_bytes() == metadata_bytes
+    online_request.assert_not_called()
+
+
+@pytest.mark.parametrize("metadata_bytes", [b"", b"{", b"\xff"])
+def test_online_download_rebuilds_malformed_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, metadata_bytes: bytes
+) -> None:
+    snapshot = _seed_hf_snapshot(tmp_path)
+    metadata_file = snapshot.parent.parent / ModelManagement.METADATA_FILE
+    metadata_file.write_bytes(metadata_bytes)
+    model_file = RepoFile(path="model.onnx", size=len(b"model fixture"), oid="modelblob")
+    monkeypatch.setattr(
+        model_management, "model_info", lambda *a, **kw: SimpleNamespace(sha=REVISION)
+    )
+    monkeypatch.setattr(model_management, "list_repo_tree", lambda *a, **kw: [model_file])
+    real_snapshot_download = model_management.snapshot_download
+    download = Mock(
+        side_effect=lambda **kwargs: real_snapshot_download(**{**kwargs, "local_files_only": True})
+    )
+    monkeypatch.setattr(model_management, "snapshot_download", download)
+
+    result = ModelManagement.download_files_from_huggingface(
+        "qdrant/fake-onnx", cache_dir=str(tmp_path), extra_patterns=["model.onnx"]
+    )
+
+    assert Path(result) == snapshot
+    download.assert_called_once()
+    assert download.call_args.kwargs["local_files_only"] is False
+    assert json.loads(metadata_file.read_text()) == {
+        str(Path("snapshots") / REVISION / "model.onnx"): {
+            "size": len(b"model fixture"),
+            "blob_id": "modelblob",
+        }
+    }
+
+
+@pytest.mark.parametrize("error", [PermissionError, OSError])
+def test_metadata_io_errors_propagate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: type[OSError]
+) -> None:
+    snapshot = _seed_hf_snapshot(tmp_path)
+    metadata_file = snapshot.parent.parent / ModelManagement.METADATA_FILE
+    read_text = Path.read_text
+
+    def fail_metadata_read(path: Path, *args: Any, **kwargs: Any) -> str:
+        if path == metadata_file:
+            raise error("metadata read failed")
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", fail_metadata_read)
+    with pytest.raises(error, match="metadata read failed"):
+        ModelManagement.download_files_from_huggingface(
+            "qdrant/fake-onnx",
+            cache_dir=str(tmp_path),
+            extra_patterns=["model.onnx"],
+            local_files_only=True,
+        )
+
+
 def test_offline_probe_raises_when_model_file_is_corrupt(tmp_path: Path) -> None:
     cache = tmp_path / "cache"
     _seed_cache(
