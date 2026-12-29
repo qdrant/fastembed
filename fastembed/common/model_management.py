@@ -335,16 +335,19 @@ class ModelManagement(Generic[T]):
                         metadata = json.loads(metadata_file.read_text())
                         if not isinstance(metadata, dict):
                             raise ValueError(f"Invalid file metadata in {metadata_file}")
-                        # Only a valid byte count can establish a model size mismatch.
-                        # Auxiliary files still get best-effort verification below.
+                        # A malformed entry cannot prove corruption, but another requested
+                        # file in the same snapshot may have a trustworthy size mismatch.
+                        invalid_entries = set()
                         for rel_path, entry in metadata.items():
                             if not isinstance(entry, dict) or (
                                 (type(entry.get("size")) is not int or entry["size"] < 0)
                                 and _repo_relative_path(Path(rel_path)) in extra_patterns
                             ):
-                                raise ValueError(f"Invalid metadata entry for {rel_path}")
+                                invalid_entries.add(rel_path)
 
-                        if not _verify_files_from_metadata(snapshot_dir, metadata, repo_files=[]):
+                        if invalid_entries or not _verify_files_from_metadata(
+                            snapshot_dir, metadata, repo_files=[]
+                        ):
                             # A size mismatch on one of this model's own files (its weights, or
                             # whatever else its description lists) means loading would later fail
                             # with a cryptic error, so the snapshot is not offered at all. A
@@ -352,7 +355,8 @@ class ModelManagement(Generic[T]):
                             # loading, preserving the previous behavior.
                             model_files = set(extra_patterns)
                             model_file_corrupt = any(
-                                _repo_relative_path(Path(rel_path)) in model_files
+                                rel_path not in invalid_entries
+                                and _repo_relative_path(Path(rel_path)) in model_files
                                 and (snapshot_dir / rel_path).is_file()
                                 and (snapshot_dir / rel_path).stat().st_size != meta["size"]
                                 for rel_path, meta in metadata.items()
@@ -362,6 +366,8 @@ class ModelManagement(Generic[T]):
                                     f"Cached model files for {source} in {cache_dir} do not match "
                                     "the stored metadata; the cache appears corrupted."
                                 )
+                            if invalid_entries:
+                                raise ValueError(f"Invalid file metadata in {metadata_file}")
                             logger.warning("Local file sizes do not match the metadata.")
 
                     # a legacy source is only ever resolved against the cache: sending it

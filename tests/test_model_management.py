@@ -218,6 +218,28 @@ def test_invalid_cached_size_is_not_evidence_of_corrupt_weights(tmp_path: Path, 
     assert not isinstance(error.value, model_management.CorruptedCacheError)
 
 
+@pytest.mark.parametrize("bad_entry", [{"size": 4.0}, {}, None])
+@pytest.mark.parametrize("bad_entry_first", [False, True])
+def test_invalid_entry_does_not_hide_a_truncated_model_file(
+    tmp_path: Path, bad_entry: Any, bad_entry_first: bool
+) -> None:
+    prefix = f"snapshots/{REVISION}/onnx"
+    weights = f"{prefix}/model.onnx"
+    data = f"{prefix}/data.bin"
+    metadata = {weights: {"size": 10}, data: bad_entry}
+    if bad_entry_first:
+        metadata = dict(reversed(metadata.items()))
+    _seed_cache(tmp_path, {weights: b"x", data: b"data"}, metadata)
+
+    with pytest.raises(model_management.CorruptedCacheError):
+        ModelManagement.download_files_from_huggingface(
+            "qdrant/fake-onnx",
+            cache_dir=str(tmp_path),
+            extra_patterns=["onnx/model.onnx", "onnx/data.bin"],
+            local_files_only=True,
+        )
+
+
 def test_online_download_ignores_older_cached_snapshot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
