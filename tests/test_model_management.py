@@ -96,6 +96,39 @@ def test_offline_probe_tolerates_auxiliary_file_drift(
     assert result == str(snapshot)
 
 
+@pytest.mark.parametrize("missing", ["onnx/model.onnx", "onnx/model.onnx_data", None])
+def test_offline_probe_prefers_first_complete_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing: str | None
+) -> None:
+    model = BaseModelDescription(
+        model="test/fake-onnx",
+        sources=ModelSource(hf="Qdrant/fake-onnx"),
+        model_file="onnx/model.onnx",
+        additional_files=["onnx/model.onnx_data"],
+        description="Test fixture",
+        license="Apache-2.0",
+        size_in_GB=0.0,
+    )
+    # Give the legacy cache a distinct name even on case-insensitive filesystems.
+    monkeypatch.setattr(
+        ModelManagement, "_find_legacy_cased_source", lambda *_: "legacy/fake-onnx"
+    )
+    canonical = tmp_path / "models--Qdrant--fake-onnx"
+    legacy = tmp_path / "models--legacy--fake-onnx"
+    for repo in (canonical, legacy):
+        (repo / "refs").mkdir(parents=True)
+        (repo / "refs" / "main").write_text(REVISION)
+        snapshot = repo / "snapshots" / REVISION
+        (snapshot / "onnx").mkdir(parents=True)
+        for name in [model.model_file, *model.additional_files]:
+            if repo == legacy or name != missing:
+                (snapshot / name).write_bytes(b"data")
+
+    result = ModelManagement.download_model(model, str(tmp_path), local_files_only=True)
+    expected = legacy if missing else canonical
+    assert result == (expected / "snapshots" / REVISION).resolve()
+
+
 def test_online_download_ignores_older_cached_snapshot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

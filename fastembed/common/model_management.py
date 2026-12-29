@@ -215,6 +215,8 @@ class ModelManagement(Generic[T]):
         cache_dir: str,
         extra_patterns: list[str],
         local_files_only: bool = False,
+        *,
+        require_all_files: bool = False,
         **kwargs: Any,
     ) -> str:
         """
@@ -225,6 +227,8 @@ class ModelManagement(Generic[T]):
             extra_patterns (list[str]): extra patterns to allow in the snapshot download, typically
                 includes the required model files.
             local_files_only (bool, optional): Whether to only use local files. Defaults to False.
+            require_all_files (bool): During an offline model lookup, require each file named
+                in extra_patterns to exist in the selected snapshot.
         Returns:
             Path: The path to the model directory.
         """
@@ -361,13 +365,20 @@ class ModelManagement(Generic[T]):
                 try:
                     # a legacy source is only ever resolved against the cache: sending it
                     # to the hub would ask for the very redirect this casing avoids
-                    return snapshot_download(
+                    snapshot = snapshot_download(
                         repo_id=source,
                         allow_patterns=allow_patterns,
                         cache_dir=cache_dir,
                         local_files_only=True,
                         **kwargs,
                     )
+                    # Without a cached repo tree the hub can return a partial snapshot. Check
+                    # each candidate while we can still try the legacy spelling of the repo.
+                    if require_all_files:
+                        for name in extra_patterns:
+                            if not (Path(snapshot) / name).exists():
+                                raise FileNotFoundError(f"Missing {name} in {snapshot}")
+                    return snapshot
                 except _HF_DOWNLOAD_ERRORS:
                     if last_source:
                         # an earlier candidate was corrupt and this one is merely absent:
@@ -675,6 +686,7 @@ class ModelManagement(Generic[T]):
             try:
                 cache_kwargs = deepcopy(kwargs)
                 cache_kwargs["local_files_only"] = True
+                cache_kwargs["require_all_files"] = True
                 resolved_path = Path(
                     cls.download_files_from_huggingface(
                         hf_source,
@@ -683,10 +695,7 @@ class ModelManagement(Generic[T]):
                         **cache_kwargs,
                     )
                 )
-                if (resolved_path / model.model_file).exists() and all(
-                    (resolved_path / file).exists() for file in extra_patterns
-                ):
-                    return cls._link_onnx_external_data(model, resolved_path)
+                return cls._link_onnx_external_data(model, resolved_path)
             except CorruptedCacheError:
                 force_download = True
             except Exception:  # noqa: BLE001, S110
