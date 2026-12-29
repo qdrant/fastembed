@@ -333,6 +333,17 @@ class ModelManagement(Generic[T]):
                 try:
                     if metadata_file.exists():
                         metadata = json.loads(metadata_file.read_text())
+                        if not isinstance(metadata, dict):
+                            raise ValueError(f"Invalid file metadata in {metadata_file}")
+                        # Only a valid byte count can establish a model size mismatch.
+                        # Auxiliary files still get best-effort verification below.
+                        for rel_path, entry in metadata.items():
+                            if not isinstance(entry, dict) or (
+                                (type(entry.get("size")) is not int or entry["size"] < 0)
+                                and _repo_relative_path(Path(rel_path)) in extra_patterns
+                            ):
+                                raise ValueError(f"Invalid metadata entry for {rel_path}")
+
                         if not _verify_files_from_metadata(snapshot_dir, metadata, repo_files=[]):
                             # A size mismatch on one of this model's own files (its weights, or
                             # whatever else its description lists) means loading would later fail

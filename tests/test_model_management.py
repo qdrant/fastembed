@@ -97,12 +97,23 @@ def test_offline_probe_tolerates_auxiliary_file_drift(
 
 
 @pytest.mark.parametrize("missing", ["onnx/model.onnx", "onnx/model.onnx_data", None])
-@pytest.mark.parametrize("metadata_error", [None, "truncated", "unreadable"])
+@pytest.mark.parametrize(
+    "bad_metadata",
+    [
+        None,
+        "unreadable",
+        "{",
+        "[]",
+        "null",
+        '{"onnx/model.onnx": null}',
+        '{"onnx/model.onnx": {}}',
+    ],
+)
 def test_offline_probe_prefers_first_complete_snapshot(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     missing: str | None,
-    metadata_error: str | None,
+    bad_metadata: str | None,
 ) -> None:
     model = BaseModelDescription(
         model="test/fake-onnx",
@@ -115,14 +126,17 @@ def test_offline_probe_prefers_first_complete_snapshot(
     )
     # Use distinct names even on case-insensitive filesystems.
     sources = ["legacy/fake-onnx"]
-    if metadata_error:
+    if bad_metadata is not None:
         sources.insert(0, "bad/fake-onnx")
         metadata = tmp_path / "models--bad--fake-onnx" / ModelManagement.METADATA_FILE
-        metadata.parent.mkdir()
-        if metadata_error == "truncated":
-            metadata.write_text("{")
+        if bad_metadata == "unreadable":
+            metadata.mkdir(parents=True)  # read_text raises OSError even when running as root
         else:
-            metadata.mkdir()  # read_text raises OSError even when running as root
+            # A missing size is only accessed when the requested file exists.
+            weight = metadata.parent / model.model_file
+            weight.parent.mkdir(parents=True)
+            weight.write_bytes(b"data")
+            metadata.write_text(bad_metadata)
     monkeypatch.setattr(ModelManagement, "_find_legacy_cased_sources", lambda *_: sources)
     canonical = tmp_path / "models--Qdrant--fake-onnx"
     legacy = tmp_path / "models--legacy--fake-onnx"
@@ -175,8 +189,9 @@ def test_offline_probe_tries_all_legacy_spellings_in_order(
     ]
 
 
+@pytest.mark.parametrize("bad_metadata", ["{", "[]"])
 def test_offline_probe_reports_corruption_before_later_metadata_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad_metadata: str
 ) -> None:
     _seed_cache(tmp_path, {"model.onnx": b"x"}, {"model.onnx": {"size": 10}})
     monkeypatch.setattr(
@@ -184,12 +199,23 @@ def test_offline_probe_reports_corruption_before_later_metadata_error(
     )
     legacy = tmp_path / "models--legacy--fake-onnx"
     legacy.mkdir()
-    (legacy / ModelManagement.METADATA_FILE).write_text("{")
+    (legacy / ModelManagement.METADATA_FILE).write_text(bad_metadata)
 
     with pytest.raises(model_management.CorruptedCacheError, match="qdrant/fake-onnx"):
         ModelManagement.download_files_from_huggingface(
             "qdrant/fake-onnx", str(tmp_path), ["model.onnx"], local_files_only=True
         )
+
+
+@pytest.mark.parametrize("size", [True, "1", 1.0, -1])
+def test_invalid_cached_size_is_not_evidence_of_corrupt_weights(tmp_path: Path, size: Any) -> None:
+    _seed_cache(tmp_path, {"model.onnx": b"x"}, {"model.onnx": {"size": size}})
+
+    with pytest.raises(ValueError) as error:
+        ModelManagement.download_files_from_huggingface(
+            "qdrant/fake-onnx", str(tmp_path), ["model.onnx"], local_files_only=True
+        )
+    assert not isinstance(error.value, model_management.CorruptedCacheError)
 
 
 def test_online_download_ignores_older_cached_snapshot(
