@@ -111,7 +111,7 @@ def test_offline_probe_prefers_first_complete_snapshot(
     )
     # Give the legacy cache a distinct name even on case-insensitive filesystems.
     monkeypatch.setattr(
-        ModelManagement, "_find_legacy_cased_source", lambda *_: "legacy/fake-onnx"
+        ModelManagement, "_find_legacy_cased_sources", lambda *_: ["legacy/fake-onnx"]
     )
     canonical = tmp_path / "models--Qdrant--fake-onnx"
     legacy = tmp_path / "models--legacy--fake-onnx"
@@ -127,6 +127,41 @@ def test_offline_probe_prefers_first_complete_snapshot(
     result = ModelManagement.download_model(model, str(tmp_path), local_files_only=True)
     expected = legacy if missing else canonical
     assert result == (expected / "snapshots" / REVISION).resolve()
+
+
+@pytest.mark.parametrize("owners", [("QDRANT", "qdrant"), ("qdrant", "QDRANT")])
+def test_offline_probe_tries_all_legacy_spellings_in_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, owners: tuple[str, str]
+) -> None:
+    # Simulate both directory orders, even on case-insensitive filesystems.
+    entries = [
+        SimpleNamespace(name=f"models--{owner}--fake-onnx", is_dir=lambda: True)
+        for owner in owners
+    ]
+    monkeypatch.setattr(Path, "iterdir", lambda _: iter(entries))
+    complete = tmp_path / "complete"
+    complete.mkdir()
+    (complete / "model.onnx").touch()
+
+    def resolve(repo_id: str, **_: Any) -> str:
+        return str(complete if repo_id == "qdrant/fake-onnx" else tmp_path)
+
+    download = Mock(side_effect=resolve)
+    monkeypatch.setattr(model_management, "snapshot_download", download)
+
+    result = ModelManagement.download_files_from_huggingface(
+        "Qdrant/fake-onnx",
+        cache_dir=str(tmp_path),
+        extra_patterns=["model.onnx"],
+        local_files_only=True,
+        require_all_files=True,
+    )
+    assert result == str(complete)
+    assert [c.kwargs["repo_id"] for c in download.call_args_list] == [
+        "Qdrant/fake-onnx",
+        "QDRANT/fake-onnx",
+        "qdrant/fake-onnx",
+    ]
 
 
 def test_online_download_ignores_older_cached_snapshot(

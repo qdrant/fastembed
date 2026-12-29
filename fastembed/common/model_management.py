@@ -174,8 +174,8 @@ class ModelManagement(Generic[T]):
         return output_path
 
     @classmethod
-    def _find_legacy_cased_source(cls, cache_dir: str, hf_source_repo: str) -> str | None:
-        """Looks for a cached snapshot of the same repo spelled with a different casing.
+    def _find_legacy_cased_sources(cls, cache_dir: str, hf_source_repo: str) -> list[str]:
+        """Find cached spellings of the same repo that differ only in casing.
 
         Built-in sources used to be lowercase and were canonicalized once it turned out that
         relying on the hub's normalizing redirect breaks proxies. Both the hub and fastembed
@@ -187,26 +187,27 @@ class ModelManagement(Generic[T]):
             hf_source_repo (str): Name of the model on HuggingFace Hub.
 
         Returns:
-            str | None: The differently cased source found in the cache, None if there is none.
+            list[str]: Other cached spellings in a stable order.
         """
         separator = constants.REPO_ID_SEPARATOR
         try:
             expected = repo_folder_name(repo_id=hf_source_repo, repo_type="model")
             entries = list(Path(cache_dir).iterdir())
         except (HFValidationError, OSError):
-            return None
+            return []
 
         # the repo id sits at the tail of the folder name, with every "/" replaced
         offset = len(expected) - len(hf_source_repo.replace("/", separator))
 
+        sources = []
         for entry in entries:
             if entry.name == expected or entry.name.lower() != expected.lower():
                 continue
             if not entry.is_dir():
                 continue
             # the hub forbids the separator inside a repo id, so it only marks the split
-            return entry.name[offset:].replace(separator, "/")
-        return None
+            sources.append(entry.name[offset:].replace(separator, "/"))
+        return sorted(sources)
 
     @classmethod
     def download_files_from_huggingface(
@@ -317,10 +318,7 @@ class ModelManagement(Generic[T]):
             # a canonical directory can exist yet hold no usable snapshot, e.g. when an
             # earlier download was interrupted, so fall back on failure rather than on
             # the directory being absent
-            sources = [hf_source_repo]
-            legacy_source = cls._find_legacy_cased_source(cache_dir, hf_source_repo)
-            if legacy_source is not None:
-                sources.append(legacy_source)
+            sources = [hf_source_repo, *cls._find_legacy_cased_sources(cache_dir, hf_source_repo)]
 
             # a corrupt candidate is remembered rather than raised on the spot: the next
             # candidate may still be loadable, and if none is, this is the error worth
