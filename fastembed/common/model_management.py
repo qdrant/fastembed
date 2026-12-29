@@ -320,9 +320,8 @@ class ModelManagement(Generic[T]):
             # the directory being absent
             sources = [hf_source_repo, *cls._find_legacy_cased_sources(cache_dir, hf_source_repo)]
 
-            # a corrupt candidate is remembered rather than raised on the spot: the next
-            # candidate may still be loadable, and if none is, this is the error worth
-            # reporting, since it is the only one download_model can act on.
+            # If every candidate fails, report the first confirmed size mismatch.
+            # Only that failure tells download_model to force a re-download.
             corruption: CorruptedCacheError | None = None
 
             for index, source in enumerate(sources):
@@ -331,36 +330,29 @@ class ModelManagement(Generic[T]):
                     repo_id=source, repo_type="model"
                 )
                 metadata_file = snapshot_dir / cls.METADATA_FILE
-                if metadata_file.exists():
-                    metadata = json.loads(metadata_file.read_text())
-                    if not _verify_files_from_metadata(snapshot_dir, metadata, repo_files=[]):
-                        # A size mismatch on one of this model's own files (its weights, or
-                        # whatever else its description lists) means loading would later fail
-                        # with a cryptic error, so the snapshot is not offered at all. A
-                        # mismatch confined to a file nothing asked for is left to best-effort
-                        # loading, preserving the previous behavior.
-                        model_files = set(extra_patterns)
-                        model_file_corrupt = any(
-                            _repo_relative_path(Path(rel_path)) in model_files
-                            and (snapshot_dir / rel_path).is_file()
-                            and (snapshot_dir / rel_path).stat().st_size != meta["size"]
-                            for rel_path, meta in metadata.items()
-                        )
-                        if model_file_corrupt:
-                            corruption = corruption or CorruptedCacheError(
-                                f"Cached model files for {source} in {cache_dir} do not match "
-                                "the stored metadata; the cache appears corrupted."
-                            )
-                            if last_source:
-                                raise corruption
-                            logger.info(
-                                f"{source} is corrupted in {cache_dir}, loading "
-                                f"{sources[index + 1]}, cached from the same repo by an older "
-                                "fastembed version."
-                            )
-                            continue
-                        logger.warning("Local file sizes do not match the metadata.")
                 try:
+                    if metadata_file.exists():
+                        metadata = json.loads(metadata_file.read_text())
+                        if not _verify_files_from_metadata(snapshot_dir, metadata, repo_files=[]):
+                            # A size mismatch on one of this model's own files (its weights, or
+                            # whatever else its description lists) means loading would later fail
+                            # with a cryptic error, so the snapshot is not offered at all. A
+                            # mismatch confined to a file nothing asked for is left to best-effort
+                            # loading, preserving the previous behavior.
+                            model_files = set(extra_patterns)
+                            model_file_corrupt = any(
+                                _repo_relative_path(Path(rel_path)) in model_files
+                                and (snapshot_dir / rel_path).is_file()
+                                and (snapshot_dir / rel_path).stat().st_size != meta["size"]
+                                for rel_path, meta in metadata.items()
+                            )
+                            if model_file_corrupt:
+                                raise CorruptedCacheError(
+                                    f"Cached model files for {source} in {cache_dir} do not match "
+                                    "the stored metadata; the cache appears corrupted."
+                                )
+                            logger.warning("Local file sizes do not match the metadata.")
+
                     # a legacy source is only ever resolved against the cache: sending it
                     # to the hub would ask for the very redirect this casing avoids
                     snapshot = snapshot_download(
@@ -377,13 +369,13 @@ class ModelManagement(Generic[T]):
                             if not (Path(snapshot) / name).exists():
                                 raise FileNotFoundError(f"Missing {name} in {snapshot}")
                     return snapshot
-                except _HF_DOWNLOAD_ERRORS:
+                except _HF_DOWNLOAD_ERRORS as error:
                     if last_source:
-                        # an earlier candidate was corrupt and this one is merely absent:
-                        # report the corruption, the only failure a re-download can fix
                         if corruption is not None:
                             raise corruption
                         raise
+                    if isinstance(error, CorruptedCacheError):
+                        corruption = corruption or error
                     logger.info(
                         f"{source} is not usable in {cache_dir}, loading "
                         f"{sources[index + 1]}, cached from the same repo by an older "

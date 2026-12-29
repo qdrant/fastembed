@@ -97,8 +97,12 @@ def test_offline_probe_tolerates_auxiliary_file_drift(
 
 
 @pytest.mark.parametrize("missing", ["onnx/model.onnx", "onnx/model.onnx_data", None])
+@pytest.mark.parametrize("metadata_error", [None, "truncated", "unreadable"])
 def test_offline_probe_prefers_first_complete_snapshot(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing: str | None
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    missing: str | None,
+    metadata_error: str | None,
 ) -> None:
     model = BaseModelDescription(
         model="test/fake-onnx",
@@ -109,10 +113,17 @@ def test_offline_probe_prefers_first_complete_snapshot(
         license="Apache-2.0",
         size_in_GB=0.0,
     )
-    # Give the legacy cache a distinct name even on case-insensitive filesystems.
-    monkeypatch.setattr(
-        ModelManagement, "_find_legacy_cased_sources", lambda *_: ["legacy/fake-onnx"]
-    )
+    # Use distinct names even on case-insensitive filesystems.
+    sources = ["legacy/fake-onnx"]
+    if metadata_error:
+        sources.insert(0, "bad/fake-onnx")
+        metadata = tmp_path / "models--bad--fake-onnx" / ModelManagement.METADATA_FILE
+        metadata.parent.mkdir()
+        if metadata_error == "truncated":
+            metadata.write_text("{")
+        else:
+            metadata.mkdir()  # read_text raises OSError even when running as root
+    monkeypatch.setattr(ModelManagement, "_find_legacy_cased_sources", lambda *_: sources)
     canonical = tmp_path / "models--Qdrant--fake-onnx"
     legacy = tmp_path / "models--legacy--fake-onnx"
     for repo in (canonical, legacy):
@@ -162,6 +173,23 @@ def test_offline_probe_tries_all_legacy_spellings_in_order(
         "QDRANT/fake-onnx",
         "qdrant/fake-onnx",
     ]
+
+
+def test_offline_probe_reports_corruption_before_later_metadata_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_cache(tmp_path, {"model.onnx": b"x"}, {"model.onnx": {"size": 10}})
+    monkeypatch.setattr(
+        ModelManagement, "_find_legacy_cased_sources", lambda *_: ["legacy/fake-onnx"]
+    )
+    legacy = tmp_path / "models--legacy--fake-onnx"
+    legacy.mkdir()
+    (legacy / ModelManagement.METADATA_FILE).write_text("{")
+
+    with pytest.raises(model_management.CorruptedCacheError, match="qdrant/fake-onnx"):
+        ModelManagement.download_files_from_huggingface(
+            "qdrant/fake-onnx", str(tmp_path), ["model.onnx"], local_files_only=True
+        )
 
 
 def test_online_download_ignores_older_cached_snapshot(
