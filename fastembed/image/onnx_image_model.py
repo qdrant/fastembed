@@ -60,6 +60,7 @@ class OnnxImageModel(OnnxModel[T]):
         extra_session_options: dict[str, Any] | None = None,
         additional_files: list[str] | None = None,
     ) -> None:
+        self.processor = load_preprocessor(model_dir=model_dir)
         super()._load_onnx_model(
             model_dir=model_dir,
             model_file=model_file,
@@ -70,7 +71,6 @@ class OnnxImageModel(OnnxModel[T]):
             extra_session_options=extra_session_options,
             additional_files=additional_files,
         )
-        self.processor = load_preprocessor(model_dir=model_dir)
 
     def load_onnx_model(self) -> None:
         raise NotImplementedError("Subclasses must implement this method")

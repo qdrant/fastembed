@@ -277,6 +277,13 @@ class SquareResize(Transform):
         ]
 
 
+def get_max_image_size(config: dict[str, Any]) -> int:
+    size = config.get("max_image_size")
+    if size is None:
+        size = {}
+    return size.get("longest_edge", 512)
+
+
 class Compose:
     # decode at least this many times the first resize's target, so that resize still
     # downsamples and antialiases as it does from the full image
@@ -513,7 +520,7 @@ class Compose:
 
         if mode == "Idefics3ImageProcessor":
             do_splitting = config.get("do_image_splitting", False)
-            max_size = config.get("max_image_size", {}).get("longest_edge", 512)
+            max_size = get_max_image_size(config)
             resample = config.get("resample", Image.Resampling.LANCZOS)
             if isinstance(resample, int):
                 resample = Image.Resampling(resample)

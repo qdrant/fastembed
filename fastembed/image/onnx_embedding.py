@@ -135,7 +135,14 @@ class OnnxImageEmbedding(
         Load the onnx model.
         """
         if self._coreml_dir is not None:
-            self._load_coreml_model()
+            try:
+                self._load_coreml_model()
+            except BaseException:
+                # CoreML can fail while probing the image shape after the CPU
+                # session was created. A lazy retry must reload the processor.
+                self.model = None
+                self._coreml_runner = None
+                raise
             return
         self._load_onnx_model(
             model_dir=self._model_dir,

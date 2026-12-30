@@ -157,12 +157,28 @@ def load_tokenizer(model_dir: Path) -> tuple[CompatTokenizer, dict[str, int]]:
     return tokenizer, special_token_to_id
 
 
-def load_preprocessor(model_dir: Path) -> Compose:
+def load_preprocessor_config(
+    model_dir: Path, processor_config: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Prefer the image processor nested by Transformers v5 over the standalone file."""
+    processor_path = model_dir / "processor_config.json"
+    if processor_config is None and processor_path.exists():
+        with processor_path.open(encoding="utf-8") as f:
+            processor_config = json.load(f)
+    if processor_config is not None:
+        image_processor = processor_config.get("image_processor")
+        if image_processor is not None:
+            if not isinstance(image_processor, dict):
+                raise ValueError(f"Expected an image_processor object in {processor_path}")
+            return image_processor
+
     preprocessor_config_path = model_dir / "preprocessor_config.json"
     if not preprocessor_config_path.exists():
         raise ValueError(f"Could not find preprocessor_config.json in {model_dir}")
 
-    with open(str(preprocessor_config_path), encoding="utf-8") as preprocessor_config_file:
-        preprocessor_config = json.load(preprocessor_config_file)
-        transforms = Compose.from_config(preprocessor_config)
-    return transforms
+    with preprocessor_config_path.open(encoding="utf-8") as f:
+        return json.load(f)
+
+
+def load_preprocessor(model_dir: Path) -> Compose:
+    return Compose.from_config(load_preprocessor_config(model_dir))
