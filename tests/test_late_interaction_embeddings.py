@@ -1,14 +1,17 @@
 import json
 import os
 from contextlib import contextmanager
+from pathlib import Path
 
 import numpy as np
 import pytest
 from tokenizers import Tokenizer, models
+from tokenizers.pre_tokenizers import BertPreTokenizer
 
 from fastembed.late_interaction.late_interaction_text_embedding import (
     LateInteractionTextEmbedding,
 )
+from fastembed.late_interaction.mxbai_edge_colbert import MxbaiEdgeColbert
 from tests.utils import delete_model_cache, is_manual_run, should_test_model
 
 # vectors are abridged and rounded for brevity
@@ -452,3 +455,31 @@ def test_colbert_keeps_truncation_direction(tmp_path) -> None:
 
     assert model.tokenizer.truncation["direction"] == "left"
     assert model.query_tokenizer.truncation["direction"] == "left"
+
+
+@pytest.mark.parametrize("parallel", [False, True])
+def test_mxbai_batch_budget_counts_lowercased_documents(tmp_path: Path, parallel: bool) -> None:
+    # The tokenizer recognizes [MASK] as one special token, but the model
+    # lowercases the document first, so [mask] becomes three tokens.
+    vocab = {"[PAD]": 0, "[UNK]": 1, "[MASK]": 2, "[": 3, "mask": 4, "]": 5}
+    tokenizer = Tokenizer(models.WordLevel(vocab, unk_token="[UNK]"))
+    (tmp_path / "special_tokens_map.json").write_text(json.dumps({"mask_token": "[MASK]"}))
+    tokenizer.pre_tokenizer = BertPreTokenizer()
+    tokenizer.save(str(tmp_path / "tokenizer.json"))
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps({"model_max_length": 32, "pad_token": "[PAD]"})
+    )
+    model = MxbaiEdgeColbert(
+        "mixedbread-ai/mxbai-edge-colbert-v0-17m",
+        lazy_load=True,
+        specific_model_path=str(tmp_path),
+        cache_dir=str(tmp_path),
+        max_batch_tokens=8,
+    )
+
+    documents = ["[MASK] [MASK]", "[MASK] [MASK]"]
+    assert model.token_count(documents) == 12
+    batches = model._length_sorted_batches(
+        iter(documents), 2, model._token_counts, model._batch_tokenizer(), parallel=parallel
+    )
+    assert [model.token_count(batch) for _, batch in batches] == [6, 6]
