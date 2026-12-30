@@ -1,5 +1,6 @@
 from collections import deque
 from collections.abc import Iterable, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
 from multiprocessing import get_all_start_methods
 from pathlib import Path
 from typing import Any
@@ -134,6 +135,61 @@ class OnnxTextModel(OnnxModel[T]):
     ) -> NumpyArray:
         return self._run_model_with_shrinkage(onnx_output_names, onnx_input)[0]
 
+    def _embed_cpu_batches_concurrently(
+        self,
+        documents: Iterable[str],
+        batch_size: int,
+        inference_workers: int,
+        kwargs: dict[str, Any],
+    ) -> Iterable[T]:
+        """Embed length-sorted windows on a shared CPU ONNX session.
+
+        Use the serial path's eight-batch windows to limit padding, then restore
+        document order. Finish each window before reading the next, bounding
+        input buffering even for infinite iterators. At most twice the worker
+        count is outstanding. No extra model sessions or processes are used.
+        """
+        executor = ThreadPoolExecutor(max_workers=inference_workers)
+        pending: deque[tuple[list[int], Future[OnnxOutputContext]]] = deque()
+
+        def embed_window(window: list[str]) -> Iterable[tuple[list[int], Iterable[T]]]:
+            """Yield indexed batch outputs with bounded concurrent inference."""
+            batches = iter(
+                self._length_sorted_batches(
+                    window,
+                    batch_size,
+                    self._token_counts,
+                    self._batch_tokenizer(**kwargs),
+                    parallel=True,
+                )
+            )
+            for _ in range(inference_workers * 2):
+                try:
+                    indices, batch = next(batches)
+                except StopIteration:
+                    break
+                pending.append((indices, executor.submit(self.onnx_embed, batch, **kwargs)))
+
+            while pending:
+                indices, future = pending.popleft()
+                context = future.result()
+                yield indices, self._post_process_onnx_output(context, **kwargs)
+                try:
+                    indices, batch = next(batches)
+                except StopIteration:
+                    continue
+                pending.append((indices, executor.submit(self.onnx_embed, batch, **kwargs)))
+
+        try:
+            for window in iter_batch(documents, batch_size * 8):
+                # Reuse strict output-count validation and order restoration.
+                yield from restore_order(embed_window(window))
+        finally:
+            # Tasks already running finish; queued batches must not start.
+            for _, future in pending:
+                future.cancel()
+            executor.shutdown(wait=True, cancel_futures=True)
+
     def _embed_documents(
         self,
         model_name: str,
@@ -147,8 +203,17 @@ class OnnxTextModel(OnnxModel[T]):
         local_files_only: bool = False,
         specific_model_path: str | None = None,
         extra_session_options: dict[str, Any] | None = None,
+        inference_workers: int = 1,
         **kwargs: Any,
     ) -> Iterable[T]:
+        if (
+            isinstance(inference_workers, bool)
+            or not isinstance(inference_workers, int)
+            or inference_workers < 1
+        ):
+            raise ValueError("inference_workers must be a positive integer")
+        if inference_workers > 1 and parallel is not None:
+            raise ValueError("inference_workers cannot be combined with parallel")
         parallel = self._resolve_parallel(parallel)
         is_small = False
 
@@ -162,11 +227,20 @@ class OnnxTextModel(OnnxModel[T]):
         if parallel is None or is_small:
             if not hasattr(self, "model") or self.model is None:
                 self.load_onnx_model()
+            if inference_workers > 1 and (
+                self.model is None or self.model.get_providers() != ["CPUExecutionProvider"]
+            ):
+                raise ValueError("inference_workers requires a CPU-only ONNX session")
             if isinstance(documents, list) and len(documents) == 1:
                 # one text needs no length sorting or windows, e.g. a query
                 self._run_state().defer_shrinkage = False
                 yield from self._post_process_onnx_output(
                     self.onnx_embed(documents, **kwargs), **kwargs
+                )
+                return
+            if inference_workers > 1:
+                yield from self._embed_cpu_batches_concurrently(
+                    documents, batch_size, inference_workers, kwargs
                 )
                 return
             yield from restore_order(
