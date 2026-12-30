@@ -1,11 +1,14 @@
 import os
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import numpy as np
 import onnxruntime as ort
 import pytest
 
+from fastembed.common.onnx_model import OnnxOutputContext
 from fastembed.sparse.bm25 import Bm25
+from fastembed.sparse.bm42 import Bm42
 from fastembed.sparse.sparse_text_embedding import SparseTextEmbedding
 from tests.utils import delete_model_cache, is_manual_run, should_test_model
 
@@ -257,6 +260,33 @@ def test_minicoil_colliding_oov_words(model_cache) -> None:
     # the document sums both words' weights at the shared index, the query keeps 1.0 there
     assert doc.values.tolist() == pytest.approx([control_doc.values.sum()])
     assert query.values.tolist() == [1.0]
+
+
+def test_bm42_pools_attention_from_cls_after_left_padding(tmp_path) -> None:
+    model = Bm42(
+        "Qdrant/bm42-all-minilm-l6-v2-attentions",
+        specific_model_path=str(tmp_path),
+        lazy_load=True,
+    )
+    model.tokenizer = SimpleNamespace(model=SimpleNamespace(continuing_subword_prefix="##"))
+    model.invert_vocab = {0: "[PAD]", 1: "[CLS]", 2: "red", 3: "blue", 4: "[SEP]"}
+    model.special_tokens = {"[PAD]", "[CLS]", "[SEP]"}
+
+    # The same two heads attend to red and blue, with CLS at a different offset per row.
+    attention = np.zeros((2, 2, 5, 5), dtype=np.float32)
+    attention[0, :, 0, 1:3] = [[0.6, 0.4], [0.8, 0.2]]
+    attention[1, :, 1, 2:4] = [[0.6, 0.4], [0.8, 0.2]]
+    attention[1, :, 0, 2:4] = [0.1, 0.9]
+    output = OnnxOutputContext(
+        input_ids=np.array([[1, 2, 3, 4, 0], [0, 1, 2, 3, 4]]),
+        attention_mask=np.array([[1, 1, 1, 1, 0], [0, 1, 1, 1, 1]]),
+        model_output=attention,
+    )
+
+    right, left = model._post_process_onnx_output(output)
+    np.testing.assert_array_equal(left.indices, right.indices)
+    np.testing.assert_allclose(right.values, np.sqrt(np.log1p([0.7, 0.3])))
+    np.testing.assert_allclose(left.values, right.values)
 
 
 def test_stem_with_stopwords_and_punctuation(model_cache) -> None:
