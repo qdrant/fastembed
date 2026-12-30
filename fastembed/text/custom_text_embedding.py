@@ -98,7 +98,12 @@ class CustomTextEmbedding(OnnxTextEmbedding):
         self, embeddings: NumpyArray, attention_mask: NDArray[np.int64] | None = None
     ) -> NumpyArray:
         if self._pooling == PoolingType.CLS:
-            return first_token_pooling(embeddings, attention_mask)
+            pooled = first_token_pooling(embeddings, attention_mask)
+            # A view of the first token keeps the entire ONNX output alive. Normalization
+            # already allocates a new array, as does gathering left-padded CLS tokens.
+            if not self._normalization and np.shares_memory(pooled, embeddings):
+                return pooled.copy()
+            return pooled
 
         if self._pooling == PoolingType.MEAN:
             if attention_mask is None:
