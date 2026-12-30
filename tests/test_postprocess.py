@@ -191,3 +191,23 @@ def test_smve_dict_round_trip():
 
         with pytest.raises(ValueError, match="fingerprint"):
             SMVE.from_dict({**config, "fingerprint": "0" * 16})
+
+
+@pytest.mark.parametrize(
+    "center",
+    [None, np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float32)],
+    ids=["no_center", "with_center"],
+)
+@pytest.mark.parametrize(
+    "vectors",
+    [np.empty((0, 4), dtype=np.float32), np.zeros((3, 4), dtype=np.float32)],
+    ids=["empty", "all_zero"],
+)
+def test_smve_empty_and_all_zero_multivectors_raise_value_error(center, vectors):
+    smve = SMVE(dim=4, width=16, k=4, center=center)
+
+    with pytest.raises(ValueError, match="Cannot encode an empty multivector"):
+        smve.process_document(vectors)
+
+    with pytest.raises(ValueError, match="Cannot encode an empty multivector"):
+        smve.process_query(vectors)
