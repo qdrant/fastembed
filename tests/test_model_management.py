@@ -16,6 +16,11 @@ from unittest.mock import Mock, call
 
 import pytest
 from huggingface_hub.hf_api import RepoFile
+from huggingface_hub.utils import (
+    are_progress_bars_disabled,
+    disable_progress_bars,
+    enable_progress_bars,
+)
 
 from fastembed.common import model_management
 from fastembed.common.model_description import BaseModelDescription, ModelSource
@@ -94,6 +99,58 @@ def test_offline_probe_tolerates_auxiliary_file_drift(
         local_files_only=True,
     )
     assert result == str(snapshot)
+
+
+def test_cached_model_preserves_disabled_hub_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = BaseModelDescription(
+        model="qdrant/fake-onnx",
+        sources=ModelSource(hf="qdrant/fake-onnx"),
+        model_file="model.onnx",
+        description="Test fixture",
+        license="Apache-2.0",
+        size_in_GB=0.0,
+    )
+    (tmp_path / model.model_file).touch()
+    monkeypatch.setattr(model_management, "snapshot_download", lambda **kwargs: str(tmp_path))
+
+    was_disabled = are_progress_bars_disabled()
+    try:
+        disable_progress_bars()
+        if not are_progress_bars_disabled():
+            pytest.skip("Hub progress bars forced on by environment")
+        ModelManagement.download_model(model, str(tmp_path), local_files_only=True)
+        assert are_progress_bars_disabled()
+    finally:
+        if not was_disabled:
+            enable_progress_bars()
+
+
+@pytest.mark.parametrize("offline", [True, False])
+def test_cached_snapshot_silences_only_its_own_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, offline: bool
+) -> None:
+    snapshot = _seed_cache(
+        tmp_path, {"model.onnx": b"x"}, {"model.onnx": {"size": 1, "blob_id": "blob"}}
+    )
+    hub_file = RepoFile(path="model.onnx", size=1, oid="blob")
+    monkeypatch.setattr(model_management, "list_repo_tree", lambda *a, **kw: [hub_file])
+    monkeypatch.setattr(
+        model_management, "model_info", lambda *a, **kw: SimpleNamespace(sha="rev")
+    )
+    disabled = are_progress_bars_disabled()
+
+    def fake_download(**kwargs: Any) -> str:
+        assert are_progress_bars_disabled() == disabled
+        with kwargs["tqdm_class"](total=1) as progress:
+            assert progress.disable
+        return str(snapshot)
+
+    monkeypatch.setattr(model_management, "snapshot_download", fake_download)
+    ModelManagement.download_files_from_huggingface(
+        "qdrant/fake-onnx", str(tmp_path), ["model.onnx"], local_files_only=offline
+    )
 
 
 def test_online_download_ignores_older_cached_snapshot(
