@@ -4,12 +4,14 @@ from PIL import Image
 from fastembed.common.types import NumpyArray
 
 
-def convert_to_rgb(image: Image.Image) -> Image.Image:
-    if image.mode == "RGB":
+def convert_to_rgb(image: Image.Image, *, composite_on_white: bool = False) -> Image.Image:
+    if composite_on_white and image.has_transparency_data:
+        background = Image.new("RGBA", image.size, "white")
+        image = Image.alpha_composite(background, image.convert("RGBA"))
+    elif image.mode == "RGB":
         return image
 
-    image = image.convert("RGB")
-    return image
+    return image.convert("RGB")
 
 
 def center_crop(

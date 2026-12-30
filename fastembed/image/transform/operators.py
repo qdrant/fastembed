@@ -24,8 +24,13 @@ class Transform:
 
 
 class ConvertToRGB(Transform):
+    def __init__(self, *, composite_on_white: bool = False):
+        self.composite_on_white = composite_on_white
+
     def __call__(self, images: list[Image.Image]) -> list[Image.Image]:
-        return [convert_to_rgb(image=image) for image in images]
+        return [
+            convert_to_rgb(image, composite_on_white=self.composite_on_white) for image in images
+        ]
 
 
 class CenterCrop(Transform):
@@ -386,7 +391,10 @@ class Compose:
 
     @staticmethod
     def _get_convert_to_rgb(transforms: list[Transform], config: dict[str, Any]) -> None:
-        transforms.append(ConvertToRGB())
+        # Use a white background at FastEmbed's RGB conversion step for Idefics3.
+        is_idefics3 = config.get("image_processor_type") == "Idefics3ImageProcessor"
+        composite_on_white = is_idefics3 and config.get("do_convert_rgb", True)
+        transforms.append(ConvertToRGB(composite_on_white=composite_on_white))
 
     @classmethod
     def _get_resize(cls, transforms: list[Transform], config: dict[str, Any]) -> None:
