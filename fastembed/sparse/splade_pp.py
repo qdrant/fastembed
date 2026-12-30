@@ -38,9 +38,7 @@ class SpladePP(SparseTextEmbeddingBase, OnnxTextModel[SparseEmbedding]):
             raise ValueError("attention_mask must be provided for document post-processing")
 
         logits = output.model_output
-        np.multiply(
-            logits, np.expand_dims(output.attention_mask, axis=-1).astype(logits.dtype), out=logits
-        )
+        logits[output.attention_mask == 0] = 0
         scores = np.log1p(np.maximum(np.max(logits, axis=1), 0))
 
         # Score matrix of shape (batch_size, vocab_size)
