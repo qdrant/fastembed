@@ -226,6 +226,8 @@ def restore_order(indexed_outputs: Iterable[tuple[list[int], Iterable[T]]]) -> I
         while next_index in pending:
             yield pending.pop(next_index)
             next_index += 1
+    if pending:
+        raise ValueError(f"Missing output for index {next_index} before the end of the stream")
 
 
 def define_cache_dir(cache_dir: str | None = None) -> Path:
