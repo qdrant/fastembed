@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 from tokenizers import Tokenizer, models, pre_tokenizers
 
+from fastembed.common._tokenizers_compat import wrap_tokenizer
 from fastembed.late_interaction.late_interaction_text_embedding import (
     LateInteractionTextEmbedding,
 )
@@ -457,8 +458,9 @@ def test_colbert_keeps_truncation_direction(tmp_path) -> None:
 @pytest.mark.parametrize("limit", [32, 33])
 def test_colbert_padding_leaves_room_for_document_marker(tmp_path, limit) -> None:
     vocab = {"[PAD]": 0, "[UNK]": 1, "[MASK]": 2, "word": 3}
-    tokenizer = Tokenizer(models.WordLevel(vocab, unk_token="[UNK]"))
-    tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
+    word_tokenizer = Tokenizer(models.WordLevel(vocab, unk_token="[UNK]"))
+    word_tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
+    tokenizer = wrap_tokenizer(word_tokenizer)
     tokenizer.add_special_tokens(["[PAD]", "[UNK]", "[MASK]"])
     tokenizer.enable_padding(pad_to_multiple_of=8)
     tokenizer.save(str(tmp_path / "tokenizer.json"))
