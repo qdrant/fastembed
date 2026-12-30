@@ -5,8 +5,10 @@ import numpy as np
 import onnxruntime as ort
 import pytest
 
+from fastembed.common.utils import remove_non_alphanumeric
 from fastembed.sparse.bm25 import Bm25
 from fastembed.sparse.sparse_text_embedding import SparseTextEmbedding
+from fastembed.sparse.utils.tokenizer import SimpleTokenizer
 from tests.utils import delete_model_cache, is_manual_run, should_test_model
 
 CANONICAL_COLUMN_VALUES = {
@@ -332,6 +334,52 @@ def test_disable_stemmer_behavior(disable_stemmer: bool) -> None:
     else:
         expected = ["quick", "brown", "fox", "test", "sentenc"]
     assert result == expected, f"Expected {expected}, but got {result}"
+
+
+def test_combining_marks_do_not_split_words() -> None:
+    # Tamil and Devanagari vowel signs and Arabic harakat are combining marks, which the regex
+    # word class does not match.
+    text = "தமிழ் மொழி, हिन्दी भाषा! ذَهَبَ الطَّالِبُ"
+    assert SimpleTokenizer.tokenize(text) == [
+        "தமிழ்",
+        "மொழி",
+        "हिन्दी",
+        "भाषा",
+        "ذَهَبَ",
+        "الطَّالِبُ",
+    ]
+    assert remove_non_alphanumeric("தமிழ், हिन्दी!") == "தமிழ்  हिन्दी "
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("I \u2764\ufe0f Rome", ["i", "rome"]),
+        ("\u2764\ufe0fhello", ["hello"]),
+        ("1\ufe0f\u20e3 first step", ["1", "first", "step"]),
+        ("a =\u0338 b", ["a", "b"]),
+    ],
+    ids=["emoji", "emoji-before-word", "keycap", "mark-on-symbol"],
+)
+def test_marks_on_symbols_are_not_tokens(text: str, expected: list[str]) -> None:
+    cleaned = remove_non_alphanumeric(text)
+    assert cleaned.lower().split() == expected
+    assert SimpleTokenizer.tokenize(cleaned) == expected
+    assert SimpleTokenizer.tokenize(text) == expected
+
+
+@pytest.mark.parametrize(
+    "language,text,expected",
+    [
+        ("arabic", "ذَهَبَ الطَّالِبُ إِلَى المَدْرَسَةِ", ["ذهب", "طالب", "الي", "مدرس"]),
+        ("tamil", "சென்னை தமிழ்நாட்டின் தலைநகரம் ஆகும்", ["சென்", "தமிழ்நாடு", "தலைநகரம்", "ஆக்"]),
+    ],
+    ids=["arabic", "tamil"],
+)
+def test_stem_words_with_combining_marks(language: str, text: str, expected: list[str]) -> None:
+    model = Bm25("Qdrant/bm25", language=language)
+    tokens = model.tokenizer.tokenize(remove_non_alphanumeric(text))
+    assert model._stem(tokens) == expected
 
 
 class _PolishStemmer:
