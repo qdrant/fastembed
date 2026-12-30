@@ -11,12 +11,14 @@ from fastembed.late_interaction_multimodal.colpali import ColPali
 from fastembed.late_interaction_multimodal.late_interaction_multimodal_embedding_base import (
     LateInteractionMultimodalEmbeddingBase,
 )
+from fastembed.late_interaction_multimodal.perplexity import PerplexityLate
 
 
 class LateInteractionMultimodalEmbedding(LateInteractionMultimodalEmbeddingBase):
     EMBEDDINGS_REGISTRY: ClassVar[list[type[LateInteractionMultimodalEmbeddingBase]]] = [
         ColPali,
         ColModernVBERT,
+        PerplexityLate,
     ]
 
     @classmethod
