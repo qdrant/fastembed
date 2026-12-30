@@ -385,7 +385,9 @@ class ModelManagement(Generic[T]):
         # the connection but never answers would block here for good, before download_model can
         # retry or fall back to another source. list_repo_tree and snapshot_download's own
         # metadata requests can't be given one, but a silent endpoint now fails here first.
-        repo_revision = model_info(hf_source_repo, timeout=constants.HF_HUB_ETAG_TIMEOUT).sha
+        repo_revision = model_info(
+            hf_source_repo, revision=kwargs.get("revision"), timeout=constants.HF_HUB_ETAG_TIMEOUT
+        ).sha
         repo_tree = list(
             list_repo_tree(
                 hf_source_repo, revision=repo_revision, repo_type="model", recursive=True

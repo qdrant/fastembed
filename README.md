@@ -176,6 +176,8 @@ query_embedding = model.embed_text(query)
 # [array([[-0.002182, 0.1476, ..., -0.02208, 0.1683]], dtype=float16)]
 ```
 
+The `frida-embeddings-v2-2b` model supports multilingual text-to-image retrieval. See the [FRIDA example](docs/examples/FRIDA_V2.md) for ranking scans and photos.
+
 ### 🔄 Rerankers
 ```python
 from fastembed.rerank.cross_encoder import TextCrossEncoder

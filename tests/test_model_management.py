@@ -96,11 +96,13 @@ def test_offline_probe_tolerates_auxiliary_file_drift(
     assert result == str(snapshot)
 
 
+@pytest.mark.parametrize("requested_revision", [None, REVISION])
 def test_online_download_ignores_older_cached_snapshot(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, requested_revision: str | None
 ) -> None:
     repo_dir = tmp_path / "models--qdrant--fake-onnx"
     new_tokenizer = b"new tokenizer, longer than the old one"
+    resolved_revision = requested_revision or "new"
 
     # an older revision is still in the cache
     old_file = repo_dir / "snapshots" / "old" / "tokenizer.json"
@@ -109,26 +111,29 @@ def test_online_download_ignores_older_cached_snapshot(
 
     # the hub has a newer revision, which the download puts next to the old one
     def fake_snapshot_download(**kwargs: Any) -> str:
-        new_file = repo_dir / "snapshots" / "new" / "tokenizer.json"
+        assert kwargs.get("revision") == requested_revision
+        new_file = repo_dir / "snapshots" / resolved_revision / "tokenizer.json"
         new_file.parent.mkdir(parents=True)
         new_file.write_bytes(new_tokenizer)
         return str(new_file.parent)
 
     hub_file = RepoFile(path="tokenizer.json", size=len(new_tokenizer), oid="new")
     monkeypatch.setattr(model_management, "snapshot_download", fake_snapshot_download)
-    monkeypatch.setattr(model_management, "list_repo_tree", lambda *a, **kw: [hub_file])
-    monkeypatch.setattr(
-        model_management, "model_info", lambda *a, **kw: SimpleNamespace(sha="new")
-    )
+    model_info = Mock(return_value=SimpleNamespace(sha=resolved_revision))
+    list_repo_tree = Mock(return_value=[hub_file])
+    monkeypatch.setattr(model_management, "model_info", model_info)
+    monkeypatch.setattr(model_management, "list_repo_tree", list_repo_tree)
 
     result = ModelManagement.download_files_from_huggingface(
-        "qdrant/fake-onnx", cache_dir=str(tmp_path), extra_patterns=[]
+        "qdrant/fake-onnx", cache_dir=str(tmp_path), extra_patterns=[], revision=requested_revision
     )
 
-    assert result == str(repo_dir / "snapshots" / "new")
+    assert model_info.call_args.kwargs.get("revision") == requested_revision
+    assert list_repo_tree.call_args.kwargs["revision"] == resolved_revision
+    assert result == str(repo_dir / "snapshots" / resolved_revision)
     # the size check ran on the new file, and only on it (keys use the OS path separator)
     metadata = json.loads((repo_dir / ModelManagement.METADATA_FILE).read_text())
-    assert list(metadata) == [str(Path("snapshots/new/tokenizer.json"))]
+    assert list(metadata) == [str(Path("snapshots") / resolved_revision / "tokenizer.json")]
 
 
 @pytest.mark.parametrize("retries,delays", [(1, []), (3, [3.0, 9.0])])
