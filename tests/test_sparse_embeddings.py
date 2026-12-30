@@ -306,6 +306,16 @@ def test_stem_case_insensitive_stopwords(model_cache) -> None:
         bm25_instance.punctuation = original_punctuation
 
 
+def test_bm25_matches_file_stopwords_case_insensitively(tmp_path) -> None:
+    (tmp_path / "english.txt").write_text("BlUe\n", encoding="utf-8")
+    model = SparseTextEmbedding("Qdrant/bm25", specific_model_path=str(tmp_path))
+    text = "RED blue"
+    expected = [Bm25.compute_token_id("red")]
+
+    assert next(iter(model.query_embed(text))).indices.tolist() == expected
+    assert next(iter(model.embed(text))).indices.tolist() == expected
+
+
 def test_stem_cache_skips_overlong_tokens() -> None:
     model = Bm25("Qdrant/bm25", language="english")
 

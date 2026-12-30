@@ -175,7 +175,9 @@ class Bm25(SparseTextEmbeddingBase):
         elif disable_stemmer:
             self.stopwords = set()
         else:
-            self.stopwords = set(self._load_stopwords(self._model_dir, self.language))
+            self.stopwords = {
+                word.lower() for word in self._load_stopwords(self._model_dir, self.language)
+            }
 
         self.stemmer: Stemmer | None
         if stemmer is not None:
