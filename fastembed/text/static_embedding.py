@@ -261,7 +261,7 @@ class StaticTextEmbedding(TextEmbeddingBase):
         # float64 tables, which the batched sums would otherwise keep.
         return normalize(sums.astype(np.float32, copy=False))
 
-    def _sum_rows(self, ids: NDArray[np.int64], lengths: NDArray[np.int64]) -> NumpyArray:
+    def _sum_rows(self, ids: NDArray[np.int64], lengths: NDArray[np.int64]) -> NDArray[Any]:
         """Sum the vectors of each document's tokens.
 
         The sums are a product of a (documents x distinct tokens) count matrix with the rows of
@@ -274,7 +274,7 @@ class StaticTextEmbedding(TextEmbeddingBase):
         assert self.embeddings is not None
         if not ids.size:
             return np.zeros((len(lengths), self.embeddings.shape[1]), dtype=np.float32)
-        rows = ids if self.token_mapping is None else self.token_mapping[ids]
+        rows: NDArray[Any] = ids if self.token_mapping is None else self.token_mapping[ids]
         sqrt_term_frequency = self.SQRT_TERM_FREQUENCY
         if len(lengths) == 1:
             # A single text, typically a query, skips the fixed cost of building a count matrix,

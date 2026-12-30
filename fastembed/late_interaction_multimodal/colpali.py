@@ -204,7 +204,7 @@ class ColPali(LateInteractionMultimodalEmbeddingBase, OnnxMultimodalModel[NumpyA
             self.IMAGE_PLACEHOLDER_SIZE, dtype=np.float32
         )
         onnx_input["pixel_values"] = np.array(
-            [empty_image_placeholder for _ in onnx_input["input_ids"]],
+            [empty_image_placeholder for _ in onnx_input["input_ids"]], dtype=np.float32
         )
         return onnx_input
 
