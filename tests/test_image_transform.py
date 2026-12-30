@@ -15,6 +15,27 @@ from fastembed.image.transform.operators import (
 )
 
 
+def test_idefics3_composites_transparency_on_white_before_splitting() -> None:
+    processor = Compose.from_config(
+        {
+            "image_processor_type": "Idefics3ImageProcessor",
+            "do_convert_rgb": True,
+            "do_image_splitting": True,
+            "max_image_size": {"longest_edge": 2},
+            "do_rescale": False,
+        }
+    )
+    image = Image.new("RGBA", (4, 4), (0, 0, 255, 255))
+    image.putpixel((0, 0), (0, 0, 0, 0))
+    image.putpixel((1, 0), (255, 0, 0, 128))
+    expected = Image.new("RGB", image.size, "blue")
+    expected.putpixel((0, 0), (255, 255, 255))
+    expected.putpixel((1, 0), (255, 127, 127))
+
+    actual, reference = processor([image, expected])
+    np.testing.assert_array_equal(actual, reference)
+
+
 def test_center_crop_odd_padding_keeps_batch_shape_and_pixels() -> None:
     pixels = np.arange(1, 28, dtype=np.uint8).reshape(3, 3, 3)
     processor = Compose.from_config(
