@@ -103,6 +103,7 @@ def iter_length_sorted_windows(
     max_batch_tokens: int | None = None,
     attention_heads: int | None = None,
     chunks: tuple[int, int] = (1, 0),
+    extra_tokens_per_text: int = 0,
 ) -> Iterable[list[tuple[list[int], list[T]]]]:
     """Batch texts of similar length together, sorting within windows of `window_batches` batches.
 
@@ -114,7 +115,8 @@ def iter_length_sorted_windows(
     `token_counts` gets a whole window, so a tokenizer can count it in batches.
 
     `max_batch_tokens` (e.g. `MAX_BATCH_TOKENS`) caps a batch below `batch_size` texts: it holds
-    at most that many padded tokens (texts x the longest text). Past `ATTENTION_LENGTH` tokens the
+    at most that many padded tokens (texts x the longest text, including `extra_tokens_per_text`
+    inserted after padding). Past `ATTENTION_LENGTH` tokens the
     budget is multiplied by `ATTENTION_HEADS` / `attention_heads`: a model with fewer heads has
     less attention per text (heads x length x length scores), so it batches more texts for the
     same attention work, which onnxruntime's CPU attention, split over texts x heads, needs to keep
@@ -134,7 +136,7 @@ def iter_length_sorted_windows(
         start = 0
         while start < len(order):
             size = batch_size
-            longest = max(lengths[order[start]], 1)
+            longest = max(lengths[order[start]] + extra_tokens_per_text, 1)
             if max_batch_tokens is not None:
                 budget = max_batch_tokens
                 if longest > ATTENTION_LENGTH:
@@ -158,6 +160,7 @@ def iter_encoded_windows(
     attention_heads: int | None = None,
     chunks: tuple[int, int] = (1, 0),
     padding: dict[str, Any] | None = None,
+    extra_tokens_per_text: int = 0,
 ) -> Iterable[list[tuple[list[int], list[E]]]]:
     """`iter_length_sorted_windows` over each window's encodings, counting their padded lengths."""
     if batch_size < 1:
@@ -171,6 +174,7 @@ def iter_encoded_windows(
         max_batch_tokens,
         attention_heads,
         chunks,
+        extra_tokens_per_text,
     )
 
 

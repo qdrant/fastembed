@@ -1,10 +1,12 @@
 import json
 import os
 from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from tokenizers import Tokenizer, models
+from tokenizers import Tokenizer, models, pre_tokenizers
 
 from fastembed.late_interaction.late_interaction_text_embedding import (
     LateInteractionTextEmbedding,
@@ -452,3 +454,39 @@ def test_colbert_keeps_truncation_direction(tmp_path) -> None:
 
     assert model.tokenizer.truncation["direction"] == "left"
     assert model.query_tokenizer.truncation["direction"] == "left"
+
+
+@pytest.mark.parametrize(
+    "model_name", ["colbert-ir/colbertv2.0", "mixedbread-ai/mxbai-edge-colbert-v0-17m"]
+)
+@pytest.mark.parametrize("budget, expected_shapes", [(6, [(2, 3), (1, 2)]), (0, [(3, 3)])])
+def test_document_batch_budget_includes_marker(
+    tmp_path: Path, model_name: str, budget: int, expected_shapes: list[tuple[int, int]]
+) -> None:
+    vocab = {"[PAD]": 0, "[UNK]": 1, "[MASK]": 2, "hi": 3}
+    tokenizer = Tokenizer(models.WordLevel(vocab, unk_token="[UNK]"))
+    tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
+    tokenizer.add_special_tokens(["[PAD]", "[UNK]", "[MASK]"])
+    tokenizer.save(str(tmp_path / "tokenizer.json"))
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps({"model_max_length": 64, "pad_token": "[PAD]"})
+    )
+    model = LateInteractionTextEmbedding(
+        model_name, lazy_load=True, specific_model_path=str(tmp_path), max_batch_tokens=budget
+    )
+    shapes = []
+
+    def run(names, inputs, options=None):
+        ids = inputs["input_ids"]
+        shapes.append(ids.shape)
+        return [np.ones((*ids.shape, 2), dtype=np.float32)]
+
+    model.model.model = SimpleNamespace(
+        get_inputs=lambda: [SimpleNamespace(name=n) for n in ("input_ids", "attention_mask")],
+        run=run,
+    )
+    documents = ["hi hi", "hi", "hi hi"]
+    assert model.token_count(documents) == 5
+    embeddings = list(model.embed(documents, batch_size=3))
+    assert [len(embedding) for embedding in embeddings] == [3, 2, 3]
+    assert shapes == expected_shapes

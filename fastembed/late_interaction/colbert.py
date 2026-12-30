@@ -44,6 +44,8 @@ supported_colbert_models: list[DenseModelDescription] = [
 class Colbert(LateInteractionTextEmbeddingBase, OnnxTextModel[NumpyArray]):
     QUERY_MARKER_TOKEN_ID = 1
     DOCUMENT_MARKER_TOKEN_ID = 2
+    # Every document gets a marker, even when the tokenizer limit already reserves room for it.
+    _extra_tokens_per_text = 1
     # tokens `_preprocess_onnx_input` inserts that the tokenizer metadata does not count
     RESERVED_MARKER_TOKENS = 1
     # it's 32, we add one additional special token in the beginning. `None` turns the query

@@ -182,6 +182,8 @@ class OnnxModel(Generic[T]):
     _model_dir: Path
     # the `max_batch_tokens` model option, see `_batch_token_budget`
     _max_batch_tokens: int | None = None
+    # Tokens added to each row by the model after tokenizer padding.
+    _extra_tokens_per_text: int = 0
     run_options: ort.RunOptions | None = None
     # False in parallel workers: a worker stops at the end of its call, which frees all its memory
     _shrink_arenas: bool = True
@@ -446,6 +448,7 @@ class OnnxModel(Generic[T]):
         """With the tokenizer embedding uses, batches are the encodings that counted their tokens."""
         budget: dict[str, Any] = {
             "max_batch_tokens": self._batch_token_budget(),
+            "extra_tokens_per_text": self._extra_tokens_per_text,
             "attention_heads": self._attention_heads,
             "chunks": (1, 0) if parallel else self._batch_chunks(),
         }
