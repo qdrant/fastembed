@@ -1,5 +1,6 @@
 import os
 from contextlib import contextmanager
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -118,6 +119,21 @@ def test_parallel_processing(model_cache, model_name: str) -> None:
             assert np.allclose(emb_1.indices, emb_3.indices)
             assert np.allclose(emb_1.values, emb_2.values)
             assert np.allclose(emb_1.values, emb_3.values)
+
+
+def test_bm42_query_reuses_vocabulary(model_cache, monkeypatch) -> None:
+    with model_cache("Qdrant/bm42-all-minilm-l6-v2-attentions") as model:
+        bm42 = model.model
+        tokenizer = Mock(wraps=bm42.tokenizer, model=bm42.tokenizer.model)
+        monkeypatch.setattr(bm42, "tokenizer", tokenizer)
+
+        repeated, single, empty = model.query_embed(["embeddings embeddings!", "embeddings", ""])
+
+        tokenizer.id_to_token.assert_not_called()
+        assert len(single.indices) == 1
+        np.testing.assert_array_equal(repeated.indices, single.indices)
+        np.testing.assert_array_equal(repeated.values, [1.0])
+        assert len(empty.indices) == 0
 
 
 def test_bm42_weights_do_not_depend_on_batch(model_cache) -> None:
