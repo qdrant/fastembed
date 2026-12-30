@@ -15,6 +15,22 @@ from fastembed.image.transform.operators import (
 )
 
 
+def test_jina_default_resize_accepts_rgb_fill_color_from_json() -> None:
+    processor = Compose.from_config(
+        {
+            "image_processor_type": "JinaCLIPImageProcessor",
+            "size": 4,
+            "fill_color": [32, 64, 128],
+            "do_rescale": False,
+        }
+    )
+    pixels = np.arange(4 * 6 * 3, dtype=np.uint8).reshape(4, 6, 3)
+
+    (cropped,) = processor([Image.fromarray(pixels)])
+
+    np.testing.assert_array_equal(cropped, pixels[:, 1:5].transpose(2, 0, 1))
+
+
 def test_center_crop_odd_padding_keeps_batch_shape_and_pixels() -> None:
     pixels = np.arange(1, 28, dtype=np.uint8).reshape(3, 3, 3)
     processor = Compose.from_config(
