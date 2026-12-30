@@ -43,14 +43,14 @@ jobs:
           - os: windows-latest
             python-version: '3.13'
         include:
-          # The lock pins tokenizers 0.x; 1.x has a different API, which the compat layer covers
+          # The lock pins tokenizers 1.x; 0.x has a different API, which the compat layer covers
           - os: ubuntu-latest
             python-version: '3.14'
-            tokenizers: '1.x'
+            tokenizers: '0.x'
 
     runs-on: ${{ matrix.os }}
 
-    name: Python ${{ matrix.python-version }} on ${{ matrix.os }} test${{ matrix.tokenizers == '1.x' && ' with tokenizers 1.x' || '' }}
+    name: Python ${{ matrix.python-version }} on ${{ matrix.os }} test${{ matrix.tokenizers == '0.x' && ' with tokenizers 0.x' || '' }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -60,9 +60,9 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Install dependencies
         run: uv sync --locked --no-group dev --no-group docs
-      - name: Install tokenizers 1.x
-        if: matrix.tokenizers == '1.x'
-        run: uv pip install "tokenizers>=1,<2"
+      - name: Install tokenizers 0.x
+        if: matrix.tokenizers == '0.x'
+        run: uv pip install "tokenizers<1"
 
       - name: Run pytest
         env:
