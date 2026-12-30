@@ -225,20 +225,13 @@ class Bm42(SparseTextEmbeddingBase, OnnxTextModel[SparseEmbedding]):
         return result
 
     def _rescore_vector(self, vector: dict[str, float]) -> dict[int, float]:
-        """
-        Orders all tokens in the vector by their importance and generates a new score based on the importance order.
-        So that the scoring doesn't depend on absolute values assigned by the model, but on the relative importance.
-        """
-
+        """Keep the strongest score when distinct tokens hash to the same index."""
         new_vector: dict[int, float] = {}
 
         for token, value in vector.items():
             token_id = abs(mmh3.hash(token))
-            # Examples:
-            # Num 0: Log(1/1 + 1) = 0.6931471805599453
-            # Num 1: Log(1/2 + 1) = 0.4054651081081644
-            # Num 2: Log(1/3 + 1) = 0.28768207245178085
-            new_vector[token_id] = math.log(1.0 + value) ** self.alpha  # value
+            score = math.log(1.0 + value) ** self.alpha
+            new_vector[token_id] = max(new_vector.get(token_id, score), score)
 
         return new_vector
 

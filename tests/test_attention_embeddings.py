@@ -186,3 +186,12 @@ def test_lazy_load(model_name: str) -> None:
 
     model = SparseTextEmbedding(model_name=model_name, lazy_load=True)
     list(model.passage_embed(docs))
+
+
+def test_bm42_hash_collision_keeps_strongest_score(model_cache) -> None:
+    with model_cache("Qdrant/bm42-all-minilm-l6-v2-attentions") as embedding:
+        rescore = embedding.model._rescore_vector
+        # Both tokens hash to 1433244619.
+        expected = rescore({"token49516": 0.8})
+        assert rescore({"token49516": 0.8, "token56101": 0.2}) == expected
+        assert rescore({"token56101": 0.2, "token49516": 0.8}) == expected
