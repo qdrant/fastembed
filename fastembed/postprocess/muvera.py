@@ -21,14 +21,14 @@ def hamming_distance_matrix(ids: np.ndarray) -> np.ndarray:
     """Compute full Hamming distance matrix
 
     Args:
-    ids: shape (n,) - array of ids, only size of the array matters
+    ids: shape (n,) - array of integer cluster IDs
 
     Return:
         np.ndarray (n, n) - hamming distance matrix
     """
     n = len(ids)
-    xor_vals = np.bitwise_xor(ids[:, None], ids[None, :])  # (n, n) uint64
-    bytes_view = xor_vals.view(np.uint8).reshape(n, n, 8)  # (n, n, 8)
+    xor_vals = np.bitwise_xor(ids[:, None], ids[None, :])
+    bytes_view = xor_vals.view(np.uint8).reshape(n, n, xor_vals.itemsize)
     return POPCOUNT_LUT[bytes_view].sum(axis=2)
 
 
