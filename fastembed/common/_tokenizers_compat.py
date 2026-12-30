@@ -24,6 +24,10 @@ class CompatTokenizer(Protocol):
     @property
     def model(self) -> Any: ...
     @property
+    def normalizer(self) -> Any: ...
+    @normalizer.setter
+    def normalizer(self, value: Any) -> None: ...
+    @property
     def padding(self) -> dict[str, Any] | None: ...
     @property
     def truncation(self) -> dict[str, Any] | None: ...
@@ -49,7 +53,7 @@ class _V1Tokenizer:
     """`CompatTokenizer` on top of a tokenizers 1.x `Tokenizer`.
 
     Settings go to the editable tokenizer. Padding and truncation are passed with every encode,
-    so only new special tokens need the tokenizer compiled again.
+    so only new special tokens or a new normalizer need the tokenizer compiled again.
     """
 
     def __init__(self, tokenizer: Any) -> None:
@@ -73,6 +77,15 @@ class _V1Tokenizer:
     @property
     def model(self) -> Any:
         return self._tokenizer.model
+
+    @property
+    def normalizer(self) -> Any:
+        return self._tokenizer.normalizer
+
+    @normalizer.setter
+    def normalizer(self, value: Any) -> None:
+        self._compiled = None
+        self._tokenizer.normalizer = value
 
     @property
     def padding(self) -> dict[str, Any] | None:

@@ -1,6 +1,8 @@
 from pathlib import Path
 from typing import Any
 
+from tokenizers import normalizers
+
 from fastembed.common.model_description import CoreMLModel, DenseModelDescription, ModelSource
 from fastembed.text.onnx_embedding import OnnxTextEmbedding, OnnxTextEmbeddingWorker
 
@@ -46,6 +48,9 @@ class SiglipOnnxTextEmbedding(OnnxTextEmbedding):
     def _load_tokenizer(self, model_dir: Path) -> None:
         super()._load_tokenizer(model_dir=model_dir)
         assert self.tokenizer is not None
+        # SigLIP 2 was trained on lowercased text, which its tokenizer.json doesn't do by itself
+        steps = [normalizers.Lowercase(), self.tokenizer.normalizer]
+        self.tokenizer.normalizer = normalizers.Sequence([step for step in steps if step])
         truncation = self.tokenizer.truncation
         padding = self.tokenizer.padding
         if truncation and padding and padding.get("length") is None:
