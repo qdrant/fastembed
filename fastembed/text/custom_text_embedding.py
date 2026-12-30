@@ -97,6 +97,18 @@ class CustomTextEmbedding(OnnxTextEmbedding):
     def _pool(
         self, embeddings: NumpyArray, attention_mask: NDArray[np.int64] | None = None
     ) -> NumpyArray:
+        if embeddings.ndim != 3 and self._pooling in (
+            PoolingType.CLS,
+            PoolingType.MEAN,
+            PoolingType.LAST_TOKEN,
+        ):
+            raise ValueError(
+                f"{self._pooling} pooling expects token embeddings of shape "
+                f"(batch_size, seq_len, dim), got {embeddings.shape}. "
+                f"Use {PoolingType.DISABLED} for sentence embeddings or set `output_name` "
+                "to a token-level output of the model."
+            )
+
         if self._pooling == PoolingType.CLS:
             return first_token_pooling(embeddings, attention_mask)
 

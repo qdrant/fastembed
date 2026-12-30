@@ -1,8 +1,11 @@
 import itertools
 import os
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
 
 from fastembed.common.model_description import (
     BaseModelDescription,
@@ -264,6 +267,25 @@ def test_mock_add_custom_models():
         )
         assert np.allclose(post_processed_output, expected_output[model_name], atol=1e-3)
         assert post_processed_output.dtype == np.float32, model_name
+
+
+@pytest.mark.parametrize("pooling", [PoolingType.CLS, PoolingType.MEAN, PoolingType.LAST_TOKEN])
+def test_custom_model_rejects_sentence_output_for_token_pooling(pooling, tmp_path):
+    TextEmbedding.add_custom_model(
+        "custom/pooled",
+        pooling=pooling,
+        normalization=False,
+        sources=ModelSource(hf="custom/pooled"),
+        dim=3,
+        output_name="sentence_embedding",
+    )
+    model = TextEmbedding("custom/pooled", lazy_load=True, specific_model_path=str(tmp_path))
+    model.model.tokenizer = Tokenizer(WordLevel({"hello": 0}))
+    model.model.model = MagicMock()
+    model.model.model.run.return_value = [np.array([[3, 4, 5]], dtype=np.float32)]
+
+    with pytest.raises(ValueError, match=r"token embeddings.*\(1, 3\).*DISABLED"):
+        list(model.embed("hello"))
 
 
 def test_custom_text_model_lookup_is_case_insensitive():
