@@ -56,6 +56,17 @@ def test_empty_multivectors_raise_value_error():
         muvera.process_query(empty)
 
 
+def test_muvera_ignores_document_padding_without_center():
+    muvera = Muvera(dim=4, k_sim=2, dim_proj=2, r_reps=3)
+    document = np.eye(4, dtype=np.float32)
+    padded = np.pad(document, ((0, 3), (0, 0)))
+
+    np.testing.assert_array_equal(
+        muvera.process_document(padded), muvera.process_document(document)
+    )
+    np.testing.assert_array_equal(muvera.process_document(np.zeros_like(document)), 0)
+
+
 def test_muvera_fills_from_nearest_occupied_cluster():
     muvera = Muvera(dim=2, k_sim=2, dim_proj=2, r_reps=1)
     muvera.simhash_projections[0].get_cluster_ids = lambda vectors: np.array([0, 3])
