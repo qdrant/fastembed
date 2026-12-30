@@ -612,3 +612,20 @@ def test_siglip_respects_padded_batch_token_budget(
     assert [embedding.argmax() for embedding in embeddings] == [2, 3, 4]
     assert pool.ordered_map.called is (parallel is not None)
     assert batch_shapes == expected_shapes
+
+
+def test_siglip_lowercases_text(tmp_path: Path) -> None:
+    tokenizer = Tokenizer(WordLevel({"[PAD]": 0, "[UNK]": 1, "red": 2, "car": 3}, "[UNK]"))
+    tokenizer.pre_tokenizer = Whitespace()
+    tokenizer.save(str(tmp_path / "tokenizer.json"))
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps({"model_max_length": 64, "pad_token": "[PAD]"}), encoding="utf-8"
+    )
+    model = TextEmbedding(
+        "google/siglip2-base-patch16-224",
+        cache_dir=str(tmp_path),
+        specific_model_path=str(tmp_path),
+        lazy_load=True,
+    )
+    model.model._ensure_tokenizer()
+    assert model.model.tokenizer.encode("Red CAR").ids[:2] == [2, 3]
