@@ -1,10 +1,11 @@
+import warnings
 from collections.abc import Iterable, Sequence
 from typing import Any
 
-from fastembed.common.coreml import CoreMLMixin
+from fastembed.common.coreml import CoreMLMixin, requests_coreml
 from fastembed.common.model_description import CoreMLModel, DenseModelDescription, ModelSource
 from fastembed.common.onnx_model import OnnxOutputContext
-from fastembed.common.types import Device, NumpyArray, OnnxProvider
+from fastembed.common.types import Device, ModelVariantWarning, NumpyArray, OnnxProvider
 from fastembed.common.utils import define_cache_dir, first_token_pooling, normalize
 from fastembed.text.onnx_text_model import OnnxTextModel, TextEmbeddingWorker
 from fastembed.text.text_embedding_base import TextEmbeddingBase
@@ -212,6 +213,33 @@ supported_onnx_models: list[DenseModelDescription] = [
         sources=ModelSource(hf="Qdrant/stella-en-400M-v5-doc-onnx"),
         model_file="model.onnx",
     ),
+    DenseModelDescription(
+        model="Qdrant/polaris-embed-base-en-v1",
+        dim=768,
+        description=(
+            "Text embeddings, Unimodal (text), English, 8192 input tokens truncation, "
+            "Matryoshka embeddings (768, 512, 256 dimensions), "
+            "Prefixes for queries/documents: not necessary, 2026 year."
+        ),
+        license="apache-2.0",
+        size_in_GB=0.6,
+        sources=ModelSource(hf="Qdrant/polaris-embed-base-en-v1"),
+        model_file="onnx/model.onnx",
+        coreml=CoreMLModel(),
+    ),
+    DenseModelDescription(
+        model="Qdrant/polaris-embed-base-en-v1-Q",
+        dim=768,
+        description=(
+            "Text embeddings, Unimodal (text), English, 8192 input tokens truncation, "
+            "Matryoshka embeddings (768, 512, 256 dimensions), "
+            "Prefixes for queries/documents: not necessary, int8 weights, 2026 year."
+        ),
+        license="apache-2.0",
+        size_in_GB=0.25,
+        sources=ModelSource(hf="Qdrant/polaris-embed-base-en-v1"),
+        model_file="onnx/model_qint8.onnx",
+    ),
 ]
 
 
@@ -372,6 +400,36 @@ class OnnxTextEmbedding(
             extra_session_options=self._extra_session_options,
             additional_files=self.model_description.additional_files,
         )
+        self._suggest_polaris_variant()
+
+    def _suggest_polaris_variant(self) -> None:
+        """Suggest the int8 Polaris model on the CPU and the fp32 one on the GPU."""
+        fp32, int8 = "Qdrant/polaris-embed-base-en-v1", "Qdrant/polaris-embed-base-en-v1-Q"
+        name = self.model_description.model
+        if name not in (fp32, int8):
+            return
+        assert self.model is not None
+        provider = self.model.get_providers()[0]
+        if name == fp32 and provider == "CPUExecutionProvider":
+            message = (
+                f"{fp32} is running on the CPU. {int8} is a smaller int8 version that is often "
+                "faster there."
+            )
+        elif name == int8 and provider in ("CUDAExecutionProvider", "TensorrtExecutionProvider"):
+            message = (
+                f"{int8} is running on the GPU, where its int8 operations fall back to the CPU. "
+                f"Use {fp32} instead."
+            )
+        elif name == int8 and requests_coreml(self.providers):
+            message = f"To run Polaris on CoreML, use {fp32} instead of {int8}."
+        else:
+            return
+        warnings.warn(
+            f"{message}\nTo hide this warning: "
+            'warnings.filterwarnings("ignore", category=fastembed.ModelVariantWarning)',
+            ModelVariantWarning,
+            stacklevel=5,
+        )
 
     def token_count(
         self, texts: str | Iterable[str], batch_size: int = 1024, **kwargs: Any
@@ -386,6 +444,8 @@ class OnnxTextEmbeddingWorker(TextEmbeddingWorker[NumpyArray]):
         cache_dir: str,
         **kwargs: Any,
     ) -> OnnxTextEmbedding:
+        # the main process warns, and its warning filters don't reach the workers
+        warnings.simplefilter("ignore", ModelVariantWarning)
         return OnnxTextEmbedding(
             model_name=model_name,
             cache_dir=cache_dir,

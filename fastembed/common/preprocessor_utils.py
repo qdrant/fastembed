@@ -6,7 +6,10 @@ from typing import Any
 
 from tokenizers import AddedToken, Tokenizer
 
+from fastembed.common._tokenizers_compat import CompatTokenizer, wrap_tokenizer
 from fastembed.image.transform.operators import Compose
+
+ADDED_TOKEN_FIELDS = ("content", "single_word", "lstrip", "rstrip", "normalized")
 
 
 def load_special_tokens(model_dir: Path) -> dict[str, Any]:
@@ -72,7 +75,7 @@ def _resolve_max_context(tokenizer_config: dict[str, Any], model_dir: Path) -> i
     return min(candidates)
 
 
-def load_tokenizer(model_dir: Path) -> tuple[Tokenizer, dict[str, int]]:
+def load_tokenizer(model_dir: Path) -> tuple[CompatTokenizer, dict[str, int]]:
     tokenizer_path = model_dir / "tokenizer.json"
     if not tokenizer_path.exists():
         raise ValueError(f"Could not find tokenizer.json in {model_dir}")
@@ -95,7 +98,7 @@ def load_tokenizer(model_dir: Path) -> tuple[Tokenizer, dict[str, int]]:
 
     tokens_map = load_special_tokens(model_dir)
 
-    tokenizer = Tokenizer.from_file(str(tokenizer_path))
+    tokenizer = wrap_tokenizer(Tokenizer.from_file(str(tokenizer_path)))
     # enable_truncation resets the direction to right unless it is passed. The direction is
     # resolved as in transformers: tokenizer_config.json, then tokenizer.json, then right.
     truncation = tokenizer.truncation or {}
@@ -110,7 +113,10 @@ def load_tokenizer(model_dir: Path) -> tuple[Tokenizer, dict[str, int]]:
         if isinstance(token, str):
             tokenizer.add_special_tokens([token])
         elif isinstance(token, dict):
-            tokenizer.add_special_tokens([AddedToken(**token)])
+            # tokenizers 1.x rejects unknown keys and sets the default of `normalized` from
+            # `special` right here, not when the token is added
+            fields = {key: token[key] for key in ADDED_TOKEN_FIELDS if key in token}
+            tokenizer.add_special_tokens([AddedToken(**fields, special=True)])
 
     # Padding is always normalized to batch-longest. A serialized fixed length shorter than the
     # truncation limit leaves longer encodings untouched, which produces ragged batches, and a

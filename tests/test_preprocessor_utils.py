@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 from tokenizers import Tokenizer
 
+from fastembed.common._tokenizers_compat import wrap_tokenizer
 from fastembed.common.preprocessor_utils import load_tokenizer
 from fastembed.text.text_embedding import TextEmbedding
 from tests.utils import delete_model_cache
@@ -41,7 +42,7 @@ def _patch_json(path: Path, overrides: dict[str, Any], drop: tuple[str, ...] = (
 
 def _set_serialized_padding(path: Path, padding: dict[str, Any] | None) -> None:
     """Rewrite tokenizer.json through the tokenizers library, so the format stays authoritative."""
-    tokenizer = Tokenizer.from_file(str(path))
+    tokenizer = wrap_tokenizer(Tokenizer.from_file(str(path)))
     if padding is None:
         tokenizer.no_padding()
     else:
@@ -222,7 +223,7 @@ def test_truncation_direction_resolution(
 ) -> None:
     model_dir = make_model_dir(tokenizer_config={"truncation_side": truncation_side})
     tokenizer_path = model_dir / "tokenizer.json"
-    serialized = Tokenizer.from_file(str(tokenizer_path))
+    serialized = wrap_tokenizer(Tokenizer.from_file(str(tokenizer_path)))
     if serialized_direction is None:
         serialized.no_truncation()
     else:
@@ -289,7 +290,8 @@ def test_absent_max_context_keys_raise(make_model_dir) -> None:
 @pytest.fixture(scope="module")
 def token_id(make_model_dir):
     """Resolve vocabulary ids by name, so the cases below carry no magic numbers."""
-    return Tokenizer.from_file(str(make_model_dir() / "tokenizer.json")).token_to_id
+    tokenizer = Tokenizer.from_file(str(make_model_dir() / "tokenizer.json"))
+    return wrap_tokenizer(tokenizer).token_to_id
 
 
 @pytest.mark.parametrize(

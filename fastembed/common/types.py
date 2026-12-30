@@ -13,6 +13,10 @@ class Device(str, Enum):
     AUTO = "auto"
 
 
+class ModelVariantWarning(UserWarning):
+    """Another variant of the model suits the device it runs on better."""
+
+
 PathInput: TypeAlias = str | Path
 ImageInput: TypeAlias = PathInput | Image.Image
 

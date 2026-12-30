@@ -1,12 +1,11 @@
 import importlib
+import json
 import pkgutil
+from typing import Any
 
 import numpy as np
 import pytest
 from tokenizers import Tokenizer
-from tokenizers.models import WordLevel
-from tokenizers.pre_tokenizers import Whitespace
-from tokenizers.processors import TemplateProcessing
 
 import fastembed
 from fastembed import (
@@ -17,6 +16,7 @@ from fastembed import (
     TextEmbedding,
     list_supported_models,
 )
+from fastembed.common._tokenizers_compat import wrap_tokenizer
 from fastembed.common.model_management import ModelManagement
 from fastembed.common.onnx_model import OnnxModel
 from fastembed.common.utils import (
@@ -167,13 +167,28 @@ def test_token_batch_pads_like_the_tokenizer(direction: str, length: int | None)
     words = ["the", "a", "quick", "brown", "fox", "jumps", "over", "lazy", "dog"]
     vocab = {"[PAD]": 0, "[UNK]": 1, "[CLS]": 2, "[SEP]": 3}
     vocab.update({word: i + 4 for i, word in enumerate(words)})
-    tokenizer = Tokenizer(WordLevel(vocab, unk_token="[UNK]"))
-    tokenizer.pre_tokenizer = Whitespace()
-    tokenizer.post_processor = TemplateProcessing(
-        single="[CLS] $A [SEP]",
-        pair="[CLS] $A [SEP] $B:1 [SEP]:1",
-        special_tokens=[("[CLS]", 2), ("[SEP]", 3)],
-    )
+
+    def piece(kind: str, name: str, type_id: int = 0) -> dict[str, Any]:
+        return {kind: {"id": name, "type_id": type_id}}
+
+    # built from tokenizer.json, which both tokenizers 0.x and 1.x load: their APIs for
+    # templates differ
+    special, seq = "SpecialToken", "Sequence"
+    cls, sep = piece(special, "[CLS]"), piece(special, "[SEP]")
+    tokenizer_json = {
+        "model": {"type": "WordLevel", "vocab": vocab, "unk_token": "[UNK]"},
+        "pre_tokenizer": {"type": "Whitespace"},
+        "post_processor": {
+            "type": "TemplateProcessing",
+            "single": [cls, piece(seq, "A"), sep],
+            "pair": [cls, piece(seq, "A"), sep, piece(seq, "B", 1), piece(special, "[SEP]", 1)],
+            "special_tokens": {
+                name: {"id": name, "ids": [vocab[name]], "tokens": [name]}
+                for name in ("[CLS]", "[SEP]")
+            },
+        },
+    }
+    tokenizer = wrap_tokenizer(Tokenizer.from_str(json.dumps(tokenizer_json)))
     tokenizer.enable_padding(
         direction=direction,
         pad_id=0,

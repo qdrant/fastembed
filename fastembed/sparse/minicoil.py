@@ -5,9 +5,9 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 from py_rust_stemmers import SnowballStemmer
-from tokenizers import Tokenizer
 
 from fastembed.common import OnnxProvider
+from fastembed.common._tokenizers_compat import CompatTokenizer
 from fastembed.common.coreml import CoreMLMixin
 from fastembed.common.model_description import CoreMLModel, ModelSource, SparseModelDescription
 from fastembed.common.onnx_model import OnnxOutputContext
@@ -132,7 +132,7 @@ class MiniCOIL(
         self.avg_len = avg_len
 
         # Initialize class attributes
-        self.tokenizer: Tokenizer | None = None
+        self.tokenizer: CompatTokenizer | None = None
         self.invert_vocab: dict[int, str] = {}
         self.special_tokens: set[str] = set()
         self.special_tokens_ids: set[int] = set()
