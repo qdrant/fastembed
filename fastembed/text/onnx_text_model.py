@@ -123,10 +123,12 @@ class OnnxTextModel(OnnxModel[T]):
             onnx_input=onnx_input, onnx_output_names=self.ONNX_OUTPUT_NAMES
         )
 
+        mask: NDArray[Any] = onnx_input.get("attention_mask", attention_mask)
+        ids: NDArray[Any] = onnx_input.get("input_ids", input_ids)
         return OnnxOutputContext(
             model_output=model_output,
-            attention_mask=onnx_input.get("attention_mask", attention_mask),
-            input_ids=onnx_input.get("input_ids", input_ids),
+            attention_mask=mask,
+            input_ids=ids,
         )
 
     def _run_model(
