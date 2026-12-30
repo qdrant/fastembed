@@ -1,12 +1,17 @@
 import os
 from contextlib import contextmanager
+from pathlib import Path
+from unittest.mock import Mock
 
 import numpy as np
 import onnxruntime as ort
 import pytest
 
 from fastembed.sparse.bm25 import Bm25
+from fastembed.sparse.bm42 import Bm42
+from fastembed.sparse.minicoil import MiniCOIL
 from fastembed.sparse.sparse_text_embedding import SparseTextEmbedding
+from fastembed.sparse.utils.vocab_resolver import VocabResolver
 from tests.utils import delete_model_cache, is_manual_run, should_test_model
 
 CANONICAL_COLUMN_VALUES = {
@@ -257,6 +262,29 @@ def test_minicoil_colliding_oov_words(model_cache) -> None:
     # the document sums both words' weights at the shared index, the query keeps 1.0 there
     assert doc.values.tolist() == pytest.approx([control_doc.values.sum()])
     assert query.values.tolist() == [1.0]
+
+
+def test_sparse_model_files_use_utf8(tmp_path: Path) -> None:
+    words = ["caf\u00e9", "\u68c0\u7d22"]
+    vocabulary = tmp_path / "vocab.txt"
+    vocabulary.write_text("\n".join(words), encoding="utf-8")
+    (tmp_path / "stopwords.txt").write_bytes(vocabulary.read_bytes())
+
+    assert Bm42._load_stopwords(tmp_path) == words
+    assert MiniCOIL._load_stopwords(tmp_path) == words
+
+    resolver = VocabResolver(Mock(), set(), Mock(stem_word=str.lower))
+    resolver.load_vocab(str(vocabulary))
+    assert resolver.lookup_word(2) == words[1]
+    saved = tmp_path / "saved.txt"
+    resolver.save_vocab(str(saved))
+    assert saved.read_text(encoding="utf-8").splitlines() == words
+
+    # Model JSON may contain literal UTF-8 instead of ASCII escapes.
+    json_vocab = tmp_path / "vocab.json"
+    json_vocab.write_text('{"vocab": ["\u68c0\u7d22"], "stem_mapping": {}}', encoding="utf-8")
+    resolver.load_json_vocab(str(json_vocab))
+    assert resolver.lookup_word(1) == words[1]
 
 
 def test_stem_with_stopwords_and_punctuation(model_cache) -> None:
