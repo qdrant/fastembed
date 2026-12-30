@@ -92,6 +92,7 @@ class Encoder:
         unique_flattened_vocab_ids, inverse_indices = np.unique(
             flattened_vocab_ids, axis=0, return_inverse=True
         )
+        inverse_indices = inverse_indices.reshape(-1)
 
         # Prepare arrays to accumulate sums
         unique_count = unique_flattened_vocab_ids.shape[0]

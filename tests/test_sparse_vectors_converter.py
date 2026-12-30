@@ -2,7 +2,25 @@ import numpy as np
 import pytest
 from py_rust_stemmers import SnowballStemmer
 
+from fastembed.sparse.utils.minicoil_encoder import Encoder
 from fastembed.sparse.utils.sparse_vectors_converter import SparseVectorConverter, WordEmbedding
+
+
+def test_minicoil_averages_repeated_words_per_document(monkeypatch) -> None:
+    unique = np.unique
+
+    def unique_numpy_2_0_0(*args, **kwargs):
+        words, inverse = unique(*args, **kwargs)
+        return words, inverse.reshape(-1, 1)
+
+    monkeypatch.setattr(np, "unique", unique_numpy_2_0_0)
+    vocab_ids = np.array([[1, 1, 2], [2, 2, 1]])
+    embeddings = np.arange(12, dtype=np.float32).reshape(2, 3, 2)
+
+    words, averages = Encoder.avg_by_vocab_ids(vocab_ids, embeddings)
+
+    np.testing.assert_array_equal(words, [[1, 0], [1, 1], [2, 0], [2, 1]])
+    np.testing.assert_array_equal(averages, [[1, 2], [10, 11], [4, 5], [7, 8]])
 
 
 @pytest.mark.parametrize("query", [False, True])
