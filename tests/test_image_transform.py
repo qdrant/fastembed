@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from PIL import ExifTags, Image
 
-from fastembed.image.transform.functional import normalize, resize
+from fastembed.image.transform.functional import normalize, resize, resize_ndarray
 from fastembed.image.transform.operators import (
     CenterCrop,
     Compose,
@@ -13,6 +13,19 @@ from fastembed.image.transform.operators import (
     ResizeLongestEdge,
     Transform,
 )
+
+
+@pytest.mark.parametrize("channel_first", [True, False])
+def test_resize_ndarray_preserves_normalized_float16_pixels(channel_first: bool) -> None:
+    image = np.array([[[0.25, 0.5, 1.0]]], dtype=np.float16)
+    if channel_first:
+        image = image.transpose(2, 0, 1)
+
+    resized = resize_ndarray(image, (3, 2), channel_first=channel_first)
+
+    assert resized.shape == ((3, 2, 3) if channel_first else (2, 3, 3))
+    assert resized.dtype == np.float32
+    np.testing.assert_allclose(resized, np.broadcast_to(image, resized.shape), atol=1 / 255)
 
 
 def test_center_crop_odd_padding_keeps_batch_shape_and_pixels() -> None:
