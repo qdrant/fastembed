@@ -75,7 +75,16 @@ def _resolve_max_context(tokenizer_config: dict[str, Any], model_dir: Path) -> i
     return min(candidates)
 
 
-def load_tokenizer(model_dir: Path) -> tuple[CompatTokenizer, dict[str, int]]:
+def load_tokenizer(
+    model_dir: Path, *, pair_encoding: bool = False
+) -> tuple[CompatTokenizer, dict[str, int]]:
+    """Load a model's tokenizer, truncated to its context limit and padded to batch-longest.
+
+    `pair_encoding` is for models that encode (query, document) pairs, e.g. cross-encoders:
+    their serialized truncation strategy decides which of the two sequences is cut, so it is
+    preserved. Single-sequence models always truncate with `longest_first`, as a serialized
+    `only_second` strategy raises on a single sequence instead of truncating it.
+    """
     tokenizer_path = model_dir / "tokenizer.json"
     if not tokenizer_path.exists():
         raise ValueError(f"Could not find tokenizer.json in {model_dir}")
@@ -99,11 +108,14 @@ def load_tokenizer(model_dir: Path) -> tuple[CompatTokenizer, dict[str, int]]:
     tokens_map = load_special_tokens(model_dir)
 
     tokenizer = wrap_tokenizer(Tokenizer.from_file(str(tokenizer_path)))
-    # enable_truncation resets the direction to right unless it is passed. The direction is
-    # resolved as in transformers: tokenizer_config.json, then tokenizer.json, then right.
+    # enable_truncation resets the direction, strategy and stride unless they are passed. The
+    # direction is resolved as in transformers: tokenizer_config.json, then tokenizer.json,
+    # then right. The strategy and stride come from tokenizer.json, see `pair_encoding` above.
     truncation = tokenizer.truncation or {}
     tokenizer.enable_truncation(
         max_length=max_context,
+        stride=truncation.get("stride", 0),
+        strategy=truncation.get("strategy", "longest_first") if pair_encoding else "longest_first",
         direction=tokenizer_config.get("truncation_side") or truncation.get("direction", "right"),
     )
 
