@@ -55,7 +55,7 @@ supported_onnx_models: list[DenseModelDescription] = [
             "Prefixes for queries/documents: not so necessary, 2023 year."
         ),
         license="mit",
-        size_in_GB=1.20,
+        size_in_GB=1.34,
         sources=ModelSource(hf="Qdrant/bge-large-en-v1.5-onnx"),
         model_file="model.onnx",
         coreml=CoreMLModel(),
@@ -119,7 +119,7 @@ supported_onnx_models: list[DenseModelDescription] = [
             "Prefixes for queries/documents: necessary, 2024 year."
         ),
         license="apache-2.0",
-        size_in_GB=0.64,
+        size_in_GB=1.34,
         sources=ModelSource(hf="mixedbread-ai/mxbai-embed-large-v1"),
         model_file="onnx/model.onnx",
         coreml=CoreMLModel(),
@@ -183,7 +183,7 @@ supported_onnx_models: list[DenseModelDescription] = [
             "Prefixes for queries/documents: necessary, 2024 year."
         ),
         license="apache-2.0",
-        size_in_GB=1.02,
+        size_in_GB=1.34,
         sources=ModelSource(hf="Snowflake/snowflake-arctic-embed-l"),
         model_file="onnx/model.onnx",
         coreml=CoreMLModel(),

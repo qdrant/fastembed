@@ -35,7 +35,7 @@ supported_minicoil_models: list[SparseModelDescription] = [
         "while keeping exact keyword match behavior. "
         "Based on jinaai/jina-embeddings-v2-small-en-tokens",
         license="apache-2.0",
-        size_in_GB=0.09,
+        size_in_GB=0.29,
         sources=ModelSource(hf="Qdrant/minicoil-v1"),
         model_file="onnx/model.onnx",
         additional_files=[
