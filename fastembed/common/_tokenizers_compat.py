@@ -10,7 +10,7 @@ from copy import copy
 from typing import Any, Protocol
 
 import tokenizers
-from tokenizers import AddedToken, Encoding, Tokenizer
+from tokenizers import AddedToken, Encoding
 
 TOKENIZERS_V1 = int(tokenizers.__version__.split(".")[0]) >= 1
 
@@ -163,6 +163,6 @@ def set_max_threads(limit: int | None) -> None:
         tokenizers.set_max_threads(limit)  # type: ignore[attr-defined]
 
 
-def wrap_tokenizer(tokenizer: Tokenizer) -> CompatTokenizer:
+def wrap_tokenizer(tokenizer: Any) -> CompatTokenizer:
     """Give a loaded tokenizer the 0.x interface, which a 0.x tokenizer already has."""
     return _V1Tokenizer(tokenizer) if TOKENIZERS_V1 else tokenizer
