@@ -82,7 +82,8 @@ def load_tokenizer(
 
     `pair_encoding` is for models that encode (query, document) pairs, e.g. cross-encoders:
     their serialized truncation strategy decides which of the two sequences is cut, so it is
-    preserved. Single-sequence models always truncate with `longest_first`, as a serialized
+    preserved, as is their serialized stride while it still fits the context limit.
+    Single-sequence models always truncate with `longest_first` and no stride, as a serialized
     `only_second` strategy raises on a single sequence instead of truncating it.
     """
     tokenizer_path = model_dir / "tokenizer.json"
@@ -112,9 +113,16 @@ def load_tokenizer(
     # direction is resolved as in transformers: tokenizer_config.json, then tokenizer.json,
     # then right. The strategy and stride come from tokenizer.json, see `pair_encoding` above.
     truncation = tokenizer.truncation or {}
+    # The stride is the overlap between overflowing chunks, serialized against the serialized
+    # max_length. `max_context` can be smaller than that, and tokenizers requires
+    # stride < max_length, so a stride that no longer fits is dropped to 0 rather than clamped
+    # to an overlap the model never declared. Single-sequence models never consumed the
+    # overlap, so they keep the previous reset-to-0 behaviour.
+    serialized_stride = truncation.get("stride", 0)
+    stride = serialized_stride if pair_encoding and 0 <= serialized_stride < max_context else 0
     tokenizer.enable_truncation(
         max_length=max_context,
-        stride=truncation.get("stride", 0),
+        stride=stride,
         strategy=truncation.get("strategy", "longest_first") if pair_encoding else "longest_first",
         direction=tokenizer_config.get("truncation_side") or truncation.get("direction", "right"),
     )
