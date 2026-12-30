@@ -26,6 +26,7 @@ from fastembed.common.utils import (
     last_token_pooling,
     mean_pooling,
     normalize,
+    restore_order,
 )
 
 
@@ -122,6 +123,18 @@ def test_normalize_does_not_overflow_float16():
 
     assert normalized.dtype == np.float16
     assert np.array_equal(normalized, np.full((1, 1024), 1 / 32))
+
+
+def test_restore_order_waits_for_later_batches() -> None:
+    batches = [([2, 0], ["c", "a"]), ([1], ["b"])]
+    assert list(restore_order(batches)) == ["a", "b", "c"]
+
+
+def test_restore_order_reports_missing_index_at_end() -> None:
+    results = iter(restore_order([([2, 0], ["c", "a"])]))
+    assert next(results) == "a"
+    with pytest.raises(ValueError, match="Missing output for index 1"):
+        next(results)
 
 
 def test_iter_batch_accepts_positive_size():
