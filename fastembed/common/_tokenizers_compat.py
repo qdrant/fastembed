@@ -10,7 +10,7 @@ from copy import copy
 from typing import Any, Protocol
 
 import tokenizers
-from tokenizers import AddedToken, Encoding
+from tokenizers import AddedToken, Encoding, Tokenizer
 
 TOKENIZERS_V1 = int(tokenizers.__version__.split(".")[0]) >= 1
 
@@ -107,6 +107,8 @@ class _V1Tokenizer:
         self._tokenizer.padding = None
 
     def enable_truncation(self, max_length: int, **kwargs: Any) -> None:
+        # 1.x has no stride, which 0.x callers may still pass
+        kwargs.pop("stride", None)
         # 1.x can't compile a larger limit, such as the sys.maxsize some configs use for "no limit"
         self._tokenizer.truncation = Truncation(min(max_length, 2**53), **kwargs)
 
@@ -163,6 +165,6 @@ def set_max_threads(limit: int | None) -> None:
         tokenizers.set_max_threads(limit)  # type: ignore[attr-defined]
 
 
-def wrap_tokenizer(tokenizer: Any) -> CompatTokenizer:
+def wrap_tokenizer(tokenizer: Tokenizer) -> CompatTokenizer:
     """Give a loaded tokenizer the 0.x interface, which a 0.x tokenizer already has."""
     return _V1Tokenizer(tokenizer) if TOKENIZERS_V1 else tokenizer

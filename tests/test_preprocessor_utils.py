@@ -7,10 +7,11 @@ from typing import Any
 
 import numpy as np
 import pytest
-from tokenizers import Tokenizer
+from tokenizers import Tokenizer, models, pre_tokenizers
 
-from fastembed.common._tokenizers_compat import wrap_tokenizer
+from fastembed.common._tokenizers_compat import TOKENIZERS_V1, wrap_tokenizer
 from fastembed.common.preprocessor_utils import load_tokenizer
+from fastembed.rerank.cross_encoder.onnx_text_model import OnnxCrossEncoderModel
 from fastembed.text.text_embedding import TextEmbedding
 from tests.utils import delete_model_cache
 
@@ -381,3 +382,104 @@ def test_list_valued_map_entries_are_registered(make_model_dir, additional) -> N
     _, specials = load_tokenizer(model_dir)
 
     assert "<|list_str|>" in specials
+
+
+def _write_strategy_tokenizer_dir(
+    model_dir: Path, strategy: str, *, stride: int = 0, model_max_length: int = 6
+) -> Path:
+    """A minimal model dir whose tokenizer.json serializes the given truncation settings."""
+    vocab = {"[PAD]": 0, "[UNK]": 1, "hello": 2, "world": 3}
+    raw = Tokenizer(models.WordLevel(vocab, unk_token="[UNK]"))
+    raw.pre_tokenizer = pre_tokenizers.Whitespace()
+    tokenizer = wrap_tokenizer(raw)
+    tokenizer.add_special_tokens(["[PAD]", "[UNK]"])
+    tokenizer.enable_truncation(max_length=512, strategy=strategy, stride=stride)
+    tokenizer.enable_padding(pad_id=0, pad_token="[PAD]")
+    tokenizer.save(str(model_dir / "tokenizer.json"))
+    (model_dir / "tokenizer_config.json").write_text(
+        json.dumps({"model_max_length": model_max_length, "pad_token": "[PAD]"}), encoding="utf-8"
+    )
+    return model_dir
+
+
+@pytest.mark.parametrize(
+    "strategy,expected_type_ids",
+    [
+        ("only_second", [0, 0, 0, 0, 1, 1]),  # the query survives whole, the document is cut
+        ("only_first", [0, 0, 1, 1, 1, 1]),
+    ],
+)
+def test_pair_encoding_preserves_the_truncation_strategy(
+    tmp_path: Path, strategy: str, expected_type_ids: list[int]
+) -> None:
+    model_dir = _write_strategy_tokenizer_dir(tmp_path, strategy)
+
+    tokenizer, _ = load_tokenizer(model_dir, pair_encoding=True)
+
+    # the context limit still comes from tokenizer_config.json, not the serialized 512
+    assert tokenizer.truncation == {
+        "max_length": 6,
+        "stride": 0,
+        "strategy": strategy,
+        "direction": "right",
+    }
+    pair = ("hello world hello world", "hello world hello world")
+    encoded = tokenizer.encode_batch([pair])[0]
+    assert encoded.type_ids == expected_type_ids
+
+
+def test_single_sequence_loading_drops_only_second(tmp_path: Path) -> None:
+    """`only_second` raises on a single sequence, so single-sequence models must not keep it."""
+    model_dir = _write_strategy_tokenizer_dir(tmp_path, "only_second")
+
+    tokenizer, _ = load_tokenizer(model_dir)
+
+    assert tokenizer.truncation["strategy"] == "longest_first"
+    encoded = tokenizer.encode_batch(["hello world hello world hello world"])[0]
+    assert len(encoded.ids) == 6
+
+
+def test_cross_encoder_loads_its_tokenizer_for_pairs(tmp_path: Path) -> None:
+    model_dir = _write_strategy_tokenizer_dir(tmp_path, "only_second")
+    cross_encoder = object.__new__(OnnxCrossEncoderModel)
+
+    cross_encoder._load_tokenizer(model_dir)
+
+    assert cross_encoder.tokenizer is not None
+    assert cross_encoder.tokenizer.truncation["strategy"] == "only_second"
+
+
+def test_single_sequence_loading_drops_the_serialized_stride(tmp_path: Path) -> None:
+    """The stride was serialized against 512, but the context limit here is 6.
+
+    Keeping it would leave stride >= max_length, which tokenizers rejects when encoding.
+    """
+    model_dir = _write_strategy_tokenizer_dir(tmp_path, "longest_first", stride=10)
+
+    tokenizer, _ = load_tokenizer(model_dir)
+
+    assert tokenizer.truncation["stride"] == 0
+    encoded = tokenizer.encode_batch(["hello world hello world hello world"])[0]
+    assert len(encoded.ids) == 6
+
+
+def test_pair_encoding_drops_a_stride_that_no_longer_fits(tmp_path: Path) -> None:
+    """Same shrink on the pair path: the strategy is kept, the oversized stride is not."""
+    model_dir = _write_strategy_tokenizer_dir(tmp_path, "only_second", stride=6)
+
+    tokenizer, _ = load_tokenizer(model_dir, pair_encoding=True)
+
+    assert tokenizer.truncation["strategy"] == "only_second"
+    assert tokenizer.truncation["stride"] == 0
+    pair = ("hello world hello world", "hello world hello world")
+    encoded = tokenizer.encode_batch([pair])[0]
+    assert encoded.type_ids == [0, 0, 0, 0, 1, 1]
+
+
+@pytest.mark.skipif(TOKENIZERS_V1, reason="tokenizers 1.x has no stride")
+def test_pair_encoding_preserves_a_stride_that_still_fits(tmp_path: Path) -> None:
+    model_dir = _write_strategy_tokenizer_dir(tmp_path, "only_second", stride=2)
+
+    tokenizer, _ = load_tokenizer(model_dir, pair_encoding=True)
+
+    assert tokenizer.truncation["stride"] == 2

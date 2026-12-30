@@ -52,7 +52,9 @@ class OnnxCrossEncoderModel(OnnxModel[float]):
         assert self.tokenizer is not None
 
     def _load_tokenizer(self, model_dir: Path) -> None:
-        self.tokenizer, _ = load_tokenizer(model_dir=model_dir)
+        # pairs are encoded together, so the serialized truncation strategy decides whether
+        # the query or the document is cut when a pair is too long
+        self.tokenizer, _ = load_tokenizer(model_dir=model_dir, pair_encoding=True)
 
     def _ensure_tokenizer(self) -> None:
         """Load the tokenizer if it has not been loaded yet, leaving the onnx model alone.
