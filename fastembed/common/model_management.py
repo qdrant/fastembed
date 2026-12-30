@@ -174,8 +174,8 @@ class ModelManagement(Generic[T]):
         return output_path
 
     @classmethod
-    def _find_legacy_cased_source(cls, cache_dir: str, hf_source_repo: str) -> str | None:
-        """Looks for a cached snapshot of the same repo spelled with a different casing.
+    def _find_legacy_cased_sources(cls, cache_dir: str, hf_source_repo: str) -> list[str]:
+        """Find cached spellings of the same repo that differ only in casing.
 
         Built-in sources used to be lowercase and were canonicalized once it turned out that
         relying on the hub's normalizing redirect breaks proxies. Both the hub and fastembed
@@ -187,26 +187,27 @@ class ModelManagement(Generic[T]):
             hf_source_repo (str): Name of the model on HuggingFace Hub.
 
         Returns:
-            str | None: The differently cased source found in the cache, None if there is none.
+            list[str]: Other cached spellings in a stable order.
         """
         separator = constants.REPO_ID_SEPARATOR
         try:
             expected = repo_folder_name(repo_id=hf_source_repo, repo_type="model")
             entries = list(Path(cache_dir).iterdir())
         except (HFValidationError, OSError):
-            return None
+            return []
 
         # the repo id sits at the tail of the folder name, with every "/" replaced
         offset = len(expected) - len(hf_source_repo.replace("/", separator))
 
+        sources = []
         for entry in entries:
             if entry.name == expected or entry.name.lower() != expected.lower():
                 continue
             if not entry.is_dir():
                 continue
             # the hub forbids the separator inside a repo id, so it only marks the split
-            return entry.name[offset:].replace(separator, "/")
-        return None
+            sources.append(entry.name[offset:].replace(separator, "/"))
+        return sorted(sources)
 
     @classmethod
     def download_files_from_huggingface(
@@ -215,6 +216,8 @@ class ModelManagement(Generic[T]):
         cache_dir: str,
         extra_patterns: list[str],
         local_files_only: bool = False,
+        *,
+        require_all_files: bool = False,
         **kwargs: Any,
     ) -> str:
         """
@@ -225,6 +228,8 @@ class ModelManagement(Generic[T]):
             extra_patterns (list[str]): extra patterns to allow in the snapshot download, typically
                 includes the required model files.
             local_files_only (bool, optional): Whether to only use local files. Defaults to False.
+            require_all_files (bool): During an offline model lookup, require each file named
+                in extra_patterns to exist in the selected snapshot.
         Returns:
             Path: The path to the model directory.
         """
@@ -313,14 +318,10 @@ class ModelManagement(Generic[T]):
             # a canonical directory can exist yet hold no usable snapshot, e.g. when an
             # earlier download was interrupted, so fall back on failure rather than on
             # the directory being absent
-            sources = [hf_source_repo]
-            legacy_source = cls._find_legacy_cased_source(cache_dir, hf_source_repo)
-            if legacy_source is not None:
-                sources.append(legacy_source)
+            sources = [hf_source_repo, *cls._find_legacy_cased_sources(cache_dir, hf_source_repo)]
 
-            # a corrupt candidate is remembered rather than raised on the spot: the next
-            # candidate may still be loadable, and if none is, this is the error worth
-            # reporting, since it is the only one download_model can act on.
+            # If every candidate fails, report the first confirmed size mismatch.
+            # Only that failure tells download_model to force a re-download.
             corruption: CorruptedCacheError | None = None
 
             for index, source in enumerate(sources):
@@ -329,52 +330,69 @@ class ModelManagement(Generic[T]):
                     repo_id=source, repo_type="model"
                 )
                 metadata_file = snapshot_dir / cls.METADATA_FILE
-                if metadata_file.exists():
-                    metadata = json.loads(metadata_file.read_text())
-                    if not _verify_files_from_metadata(snapshot_dir, metadata, repo_files=[]):
-                        # A size mismatch on one of this model's own files (its weights, or
-                        # whatever else its description lists) means loading would later fail
-                        # with a cryptic error, so the snapshot is not offered at all. A
-                        # mismatch confined to a file nothing asked for is left to best-effort
-                        # loading, preserving the previous behavior.
-                        model_files = set(extra_patterns)
-                        model_file_corrupt = any(
-                            _repo_relative_path(Path(rel_path)) in model_files
-                            and (snapshot_dir / rel_path).is_file()
-                            and (snapshot_dir / rel_path).stat().st_size != meta["size"]
-                            for rel_path, meta in metadata.items()
-                        )
-                        if model_file_corrupt:
-                            corruption = corruption or CorruptedCacheError(
-                                f"Cached model files for {source} in {cache_dir} do not match "
-                                "the stored metadata; the cache appears corrupted."
-                            )
-                            if last_source:
-                                raise corruption
-                            logger.info(
-                                f"{source} is corrupted in {cache_dir}, loading "
-                                f"{sources[index + 1]}, cached from the same repo by an older "
-                                "fastembed version."
-                            )
-                            continue
-                        logger.warning("Local file sizes do not match the metadata.")
                 try:
+                    if metadata_file.exists():
+                        metadata = json.loads(metadata_file.read_text())
+                        if not isinstance(metadata, dict):
+                            raise ValueError(f"Invalid file metadata in {metadata_file}")
+                        # A malformed entry cannot prove corruption, but another requested
+                        # file in the same snapshot may have a trustworthy size mismatch.
+                        invalid_entries = set()
+                        for rel_path, entry in metadata.items():
+                            if not isinstance(entry, dict) or (
+                                (type(entry.get("size")) is not int or entry["size"] < 0)
+                                and _repo_relative_path(Path(rel_path)) in extra_patterns
+                            ):
+                                invalid_entries.add(rel_path)
+
+                        if invalid_entries or not _verify_files_from_metadata(
+                            snapshot_dir, metadata, repo_files=[]
+                        ):
+                            # A size mismatch on one of this model's own files (its weights, or
+                            # whatever else its description lists) means loading would later fail
+                            # with a cryptic error, so the snapshot is not offered at all. A
+                            # mismatch confined to a file nothing asked for is left to best-effort
+                            # loading, preserving the previous behavior.
+                            model_files = set(extra_patterns)
+                            model_file_corrupt = any(
+                                rel_path not in invalid_entries
+                                and _repo_relative_path(Path(rel_path)) in model_files
+                                and (snapshot_dir / rel_path).is_file()
+                                and (snapshot_dir / rel_path).stat().st_size != meta["size"]
+                                for rel_path, meta in metadata.items()
+                            )
+                            if model_file_corrupt:
+                                raise CorruptedCacheError(
+                                    f"Cached model files for {source} in {cache_dir} do not match "
+                                    "the stored metadata; the cache appears corrupted."
+                                )
+                            if invalid_entries:
+                                raise ValueError(f"Invalid file metadata in {metadata_file}")
+                            logger.warning("Local file sizes do not match the metadata.")
+
                     # a legacy source is only ever resolved against the cache: sending it
                     # to the hub would ask for the very redirect this casing avoids
-                    return snapshot_download(
+                    snapshot = snapshot_download(
                         repo_id=source,
                         allow_patterns=allow_patterns,
                         cache_dir=cache_dir,
                         local_files_only=True,
                         **kwargs,
                     )
-                except _HF_DOWNLOAD_ERRORS:
+                    # Without a cached repo tree the hub can return a partial snapshot. Check
+                    # each candidate while we can still try the legacy spelling of the repo.
+                    if require_all_files:
+                        for name in extra_patterns:
+                            if not (Path(snapshot) / name).exists():
+                                raise FileNotFoundError(f"Missing {name} in {snapshot}")
+                    return snapshot
+                except _HF_DOWNLOAD_ERRORS as error:
                     if last_source:
-                        # an earlier candidate was corrupt and this one is merely absent:
-                        # report the corruption, the only failure a re-download can fix
                         if corruption is not None:
                             raise corruption
                         raise
+                    if isinstance(error, CorruptedCacheError):
+                        corruption = corruption or error
                     logger.info(
                         f"{source} is not usable in {cache_dir}, loading "
                         f"{sources[index + 1]}, cached from the same repo by an older "
@@ -675,6 +693,7 @@ class ModelManagement(Generic[T]):
             try:
                 cache_kwargs = deepcopy(kwargs)
                 cache_kwargs["local_files_only"] = True
+                cache_kwargs["require_all_files"] = True
                 resolved_path = Path(
                     cls.download_files_from_huggingface(
                         hf_source,
@@ -683,10 +702,7 @@ class ModelManagement(Generic[T]):
                         **cache_kwargs,
                     )
                 )
-                if (resolved_path / model.model_file).exists() and all(
-                    (resolved_path / file).exists() for file in extra_patterns
-                ):
-                    return cls._link_onnx_external_data(model, resolved_path)
+                return cls._link_onnx_external_data(model, resolved_path)
             except CorruptedCacheError:
                 force_download = True
             except Exception:  # noqa: BLE001, S110
