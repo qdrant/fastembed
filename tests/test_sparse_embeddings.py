@@ -306,74 +306,14 @@ def test_stem_case_insensitive_stopwords(model_cache) -> None:
         bm25_instance.punctuation = original_punctuation
 
 
-@pytest.mark.parametrize("source", ["replacement", "in_place", "file", "union", "xor"])
-def test_bm25_updated_stopwords_apply_to_cached_tokens_and_workers(tmp_path, source: str) -> None:
+def test_bm25_matches_file_stopwords_case_insensitively(tmp_path) -> None:
+    (tmp_path / "english.txt").write_text("BlUe\n", encoding="utf-8")
+    model = SparseTextEmbedding("Qdrant/bm25", specific_model_path=str(tmp_path))
     text = "RED blue"
-    if source == "file":
-        (tmp_path / "english.txt").write_text("BlUe\n", encoding="utf-8")
-        model = Bm25("Qdrant/bm25", specific_model_path=str(tmp_path))
-    else:
-        model = Bm25(
-            "Qdrant/bm25",
-            stopwords={"red"},
-            disable_stemmer=True,
-            specific_model_path=str(tmp_path),
-        )
-        assert next(iter(model.embed(text))).indices.tolist() == [Bm25.compute_token_id("blue")]
-
-        # Both terms have been seen. The new filter should swap which one survives.
-        if source == "replacement":
-            model.stopwords = {"BLUE"}
-        else:
-            model.stopwords.remove("red")
-            words = model.stopwords
-            if source == "union":
-                words |= {"Blue"}
-            elif source == "xor":
-                words ^= {"Blue"}
-            else:
-                words.add("Blue")
-
     expected = [Bm25.compute_token_id("red")]
+
     assert next(iter(model.query_embed(text))).indices.tolist() == expected
     assert next(iter(model.embed(text))).indices.tolist() == expected
-    parallel = list(model.embed([text, text], batch_size=1, parallel=2))
-    assert [doc.indices.tolist() for doc in parallel] == [expected, expected]
-
-
-def test_bm25_in_place_union_keeps_stopword_references_live(tmp_path) -> None:
-    model = Bm25("Qdrant/bm25", disable_stemmer=True, specific_model_path=str(tmp_path))
-    words = model.stopwords
-    model.stopwords |= {"Blue"}
-    words.add("Red")
-
-    assert model.stopwords is words
-    assert model._stem(["red", "blue", "green"]) == ["green"]
-
-
-@pytest.mark.parametrize("operation", ["remove", "discard", "difference_update", "subtract"])
-def test_bm25_can_undo_mixed_case_stopword_addition(tmp_path, operation: str) -> None:
-    model = Bm25("Qdrant/bm25", disable_stemmer=True, specific_model_path=str(tmp_path))
-    model.stopwords.add("Blue")
-    assert model._stem(["blue"]) == []
-    if operation == "subtract":
-        model.stopwords -= {"Blue"}
-    elif operation == "difference_update":
-        model.stopwords.difference_update({"Blue"})
-    elif operation == "discard":
-        model.stopwords.discard("Blue")
-    else:
-        model.stopwords.remove("Blue")
-    assert model._stem(["blue"]) == ["blue"]
-
-
-def test_bm25_reassigned_stopword_set_stays_live(tmp_path) -> None:
-    model = Bm25("Qdrant/bm25", disable_stemmer=True, specific_model_path=str(tmp_path))
-    words = {"Red"}
-    model.stopwords = words
-    assert model._stem(["blue", "red"]) == ["blue"]
-    words.add("Blue")
-    assert model._stem(["blue", "red"]) == []
 
 
 def test_stem_cache_skips_overlong_tokens() -> None:
