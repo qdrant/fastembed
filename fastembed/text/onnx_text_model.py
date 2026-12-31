@@ -190,7 +190,8 @@ class OnnxTextModel(OnnxModel[T]):
                 "cache_dir": cache_dir,
                 "providers": providers,
                 "local_files_only": local_files_only,
-                "specific_model_path": specific_model_path,
+                # Workers consume token IDs from this snapshot, even if the cache ref moves.
+                "specific_model_path": specific_model_path or str(self._model_dir),
                 **kwargs,
                 **self._get_worker_init_kwargs(),
                 # the call's own options, for workers that post-process (see TextEmbeddingWorker)
