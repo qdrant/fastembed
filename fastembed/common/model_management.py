@@ -713,6 +713,7 @@ class ModelManagement(Generic[T]):
             return cls._link_onnx_external_data(model, model_dir)
 
         sleep = 3.0
+        last_error: Exception | None = None
         while retries > 0:
             retries -= 1
 
@@ -736,6 +737,7 @@ class ModelManagement(Generic[T]):
                     )
                     return cls._link_onnx_external_data(model, model_dir)
                 except _HF_DOWNLOAD_ERRORS as e:
+                    last_error = e
                     logger.error(
                         f"Could not download model from HuggingFace: {e} "
                         "Falling back to other sources."
@@ -751,7 +753,8 @@ class ModelManagement(Generic[T]):
                         deprecated_tar_struct=model.sources.deprecated_tar_struct,
                         local_files_only=local_files_only,
                     )
-                except Exception:  # noqa: BLE001
+                except Exception as e:  # noqa: BLE001
+                    last_error = e
                     if not local_files_only:
                         logger.error(f"Could not download model from url: {url_source}")
             elif model.sources.deprecated_tar_struct:
@@ -776,4 +779,4 @@ class ModelManagement(Generic[T]):
                 time.sleep(sleep)
                 sleep *= 3
 
-        raise ValueError(f"Could not load model {model.model} from any source.")
+        raise ValueError(f"Could not load model {model.model} from any source.") from last_error
