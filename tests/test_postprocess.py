@@ -66,10 +66,10 @@ def test_muvera_fills_from_nearest_occupied_cluster():
     )
 
 
-@pytest.mark.parametrize("k_sim", [1, 5, 8])
-def test_muvera_fills_match_full_matrix_reference(k_sim):
+@pytest.mark.parametrize("k_sim, token_count", [(1, 20), (5, 20), (8, 20), (8, 256)])
+def test_muvera_fills_match_full_matrix_reference(k_sim, token_count):
     n = 2**k_sim
-    ids = np.random.default_rng(0).integers(0, 256, size=20) % n
+    ids = np.random.default_rng(0).integers(0, 256, size=token_count) % n
     empty = np.bincount(ids, minlength=n) == 0
     full = hamming_distance_matrix(np.arange(n))
     full[:, empty] = MAX_HAMMING_DISTANCE
@@ -80,6 +80,27 @@ def test_muvera_fills_match_full_matrix_reference(k_sim):
     result = muvera.process_document(vectors).reshape(n, 1)
     for empty_id, nearest in zip(np.flatnonzero(empty), expected_source_ids):
         assert result[empty_id, 0] == vectors[np.flatnonzero(ids == nearest)[0], 0]
+
+
+def test_muvera_breaks_ties_across_multiple_bit_flips():
+    # Occupied IDs start with either 1111 or 0000. Visit the larger IDs first
+    # and repeat the smaller ones so the first token differs from the mean.
+    ids = np.r_[240:256, 0:16, 0:16]
+    vectors = np.arange(len(ids), dtype=np.float32)[:, None] + 1
+    muvera = Muvera(dim=1, k_sim=8, dim_proj=1, r_reps=1)
+    muvera.simhash_projections[0].get_cluster_ids = lambda vectors: ids
+
+    result = muvera.process_document(vectors)
+    # 0011xxxx is two flips from both 0000xxxx and 1111xxxx.
+    np.testing.assert_array_equal(result[48:64], vectors[16:32, 0])
+
+
+def test_muvera_normalizes_only_occupied_clusters_with_multiple_tokens():
+    muvera = Muvera(dim=2, k_sim=2, dim_proj=2, r_reps=1)
+    muvera.simhash_projections[0].get_cluster_ids = lambda vectors: np.array([2, 0, 2, 1])
+    vectors = np.array([[2, 4], [3, 5], [6, 8], [7, 9]], dtype=np.float32)
+    result = muvera.process(vectors, fill_empty_clusters=False, normalize_by_count=True)
+    np.testing.assert_array_equal(result.reshape(4, 2), [[3, 5], [7, 9], [4, 6], [0, 0]])
 
 
 def test_muvera_accumulates_interleaved_clusters():
