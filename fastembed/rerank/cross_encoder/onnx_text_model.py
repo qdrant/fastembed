@@ -113,8 +113,7 @@ class OnnxCrossEncoderModel(OnnxModel[float]):
     def _rerank_documents(
         self, query: str, documents: Iterable[str], batch_size: int, **kwargs: Any
     ) -> Iterable[float]:
-        if not hasattr(self, "model") or self.model is None:
-            self.load_onnx_model()
+        self._ensure_model()
         if isinstance(documents, list) and len(documents) == 1:
             # one pair needs no length sorting or windows
             self._run_state().defer_shrinkage = False
@@ -159,8 +158,7 @@ class OnnxCrossEncoderModel(OnnxModel[float]):
             is_small = True
 
         if parallel is None or is_small:
-            if not hasattr(self, "model") or self.model is None:
-                self.load_onnx_model()
+            self._ensure_model()
             if isinstance(pairs, list) and len(pairs) == 1:
                 # one pair needs no length sorting or windows
                 self._run_state().defer_shrinkage = False

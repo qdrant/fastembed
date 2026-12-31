@@ -379,8 +379,7 @@ class CoreMLMixin(OnnxModel[T], ModelManagement[D]):
         return np.asarray(processor([Image.new("RGB", (64, 64))])).shape[1:]
 
     def warmup(self, lengths: Sequence[int] | None = None) -> None:
-        if getattr(self, "model", None) is None:
-            self.load_onnx_model()
+        self._ensure_model()
         if self._coreml_runner is not None:
             self._coreml_runner.warmup(lengths)
 

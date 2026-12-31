@@ -2,8 +2,10 @@ import json
 import os
 import platform
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
+from threading import Condition, Event
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -13,6 +15,7 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 
+from fastembed.common._tokenizers_compat import CompatTokenizer, wrap_tokenizer
 from fastembed.common.onnx_model import OnnxModel, OnnxOutputContext
 from fastembed.text import onnx_text_model
 from fastembed.text.custom_text_embedding import CustomTextEmbedding
@@ -499,6 +502,61 @@ def test_lazy_load(model_name: str) -> None:
 
     if is_ci:
         delete_model_cache(model.model._model_dir)
+
+
+@pytest.mark.parametrize("fail_first", [False, True])
+def test_query_during_lazy_warmup(monkeypatch: pytest.MonkeyPatch, fail_first: bool) -> None:
+    model = TextEmbedding(
+        "BAAI/bge-small-en-v1.5",
+        lazy_load=True,
+        specific_model_path="./",
+        providers=["CPUExecutionProvider"],
+    )
+    loading, waiting, release = Event(), Event(), Event()
+    session = Mock()
+    session.get_provider_options.return_value = {}
+    session.get_inputs.return_value = [SimpleNamespace(name="input_ids")]
+    session.run.return_value = [np.array([[1.0, 0.0]])]
+    sessions = Mock(return_value=session)
+    monkeypatch.setattr("onnxruntime.InferenceSession", sessions)
+
+    def load_tokenizer(model_dir: Path) -> tuple[CompatTokenizer, dict[str, int]]:
+        if not loading.is_set():
+            loading.set()
+            assert release.wait(5)
+            if fail_first:
+                raise ValueError("tokenizer unavailable")
+        return wrap_tokenizer(
+            Tokenizer(WordLevel({"hello": 0, "[UNK]": 1}, unk_token="[UNK]"))
+        ), {}
+
+    monkeypatch.setattr(onnx_text_model, "load_tokenizer", load_tokenizer)
+
+    class LoadCondition(Condition):
+        def wait(self, timeout: float | None = None) -> bool:
+            waiting.set()
+            if not super().wait(5):
+                raise TimeoutError("warmup did not wake the query")
+            return True
+
+    monkeypatch.setattr(model.model, "_load_condition", LoadCondition(), raising=False)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        warmup = pool.submit(model.warmup)
+        try:
+            assert loading.wait(5)
+            result = pool.submit(next, iter(model.query_embed("hello")))
+            # Release the tokenizer when the query waits or fails early.
+            result.add_done_callback(lambda _: waiting.set())
+            assert waiting.wait(5)
+        finally:
+            release.set()
+        if fail_first:
+            with pytest.raises(ValueError, match="tokenizer unavailable"):
+                warmup.result()
+        else:
+            warmup.result()
+        assert result.result().tolist() == [1.0, 0.0]
+        assert sessions.call_count == (2 if fail_first else 1)
 
 
 def test_get_embedding_size() -> None:
