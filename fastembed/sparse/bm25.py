@@ -117,6 +117,7 @@ class Bm25(SparseTextEmbeddingBase):
         stopwords (set[str], optional): Inline stopwords to use instead of the stopwords file
             shipped with the model for the chosen language. Words are lowercased and matched
             before stemming. None uses the default stopwords; an empty set disables filtering.
+            Passing inline stopwords does not require any model files.
     Raises:
         ValueError: If a default stemmer is unavailable for the language, or stemmer is supplied with
             disable_stemmer=True.
@@ -158,12 +159,7 @@ class Bm25(SparseTextEmbeddingBase):
         self.cache_dir = str(define_cache_dir(cache_dir))
 
         self._specific_model_path = specific_model_path
-        self._model_dir = self.download_model(
-            model_description,
-            self.cache_dir,
-            local_files_only=self._local_files_only,
-            specific_model_path=self._specific_model_path,
-        )
+        self._model_dir: Path | None = None
 
         self.token_max_length = token_max_length
         self.punctuation = set(get_all_punctuation())
@@ -172,9 +168,15 @@ class Bm25(SparseTextEmbeddingBase):
         self.stopwords: set[str]
         if self._custom_stopwords is not None:
             self.stopwords = self._custom_stopwords
-        elif disable_stemmer:
+        elif disable_stemmer or language not in supported_languages:
             self.stopwords = set()
         else:
+            self._model_dir = self.download_model(
+                model_description,
+                self.cache_dir,
+                local_files_only=self._local_files_only,
+                specific_model_path=self._specific_model_path,
+            )
             self.stopwords = set(self._load_stopwords(self._model_dir, self.language))
 
         self.stemmer: Stemmer | None
