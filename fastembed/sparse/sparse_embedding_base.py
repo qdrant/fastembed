@@ -22,7 +22,7 @@ class SparseEmbedding:
         }
 
     def as_dict(self) -> dict[int, float]:
-        return {int(i): float(v) for i, v in zip(self.indices, self.values)}  # type: ignore
+        return {int(i): float(v) for i, v in zip(self.indices, self.values, strict=True)}  # type: ignore
 
     @classmethod
     def from_dict(cls, data: dict[int, float]) -> "SparseEmbedding":
