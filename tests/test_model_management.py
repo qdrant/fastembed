@@ -16,6 +16,7 @@ from unittest.mock import Mock, call
 
 import pytest
 from huggingface_hub.hf_api import RepoFile
+from loguru import logger
 
 from fastembed.common import model_management
 from fastembed.common.model_description import BaseModelDescription, ModelSource
@@ -94,6 +95,33 @@ def test_offline_probe_tolerates_auxiliary_file_drift(
         local_files_only=True,
     )
     assert result == str(snapshot)
+
+
+def test_offline_miss_raises_without_error_logs(tmp_path: Path) -> None:
+    """A cache-only miss is the caller's expected answer: no ERROR logs, and an error that names the cache."""
+    cache = tmp_path / "cache"
+    model = SimpleNamespace(
+        model="qdrant/fake-onnx",
+        model_file="model.onnx",
+        additional_files=[],
+        sources=SimpleNamespace(hf="qdrant/fake-onnx", url=None, deprecated_tar_struct=False),
+    )
+
+    # model_management logs through loguru, so capture that logger rather than the stdlib one
+    errors = []
+    sink = logger.add(lambda message: errors.append(str(message)), level="ERROR")
+    try:
+        with pytest.raises(ValueError) as error:
+            ModelManagement.download_model(model, cache_dir=str(cache), local_files_only=True)
+    finally:
+        logger.remove(sink)
+
+    message = str(error.value)
+    assert model.model in message
+    assert str(cache) in message
+    assert "local_files_only=False" in message
+    assert "HF_HUB_OFFLINE" in message
+    assert not errors
 
 
 def test_online_download_ignores_older_cached_snapshot(
