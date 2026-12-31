@@ -432,9 +432,9 @@ class Muvera:
             ValueError: If the input multivector is empty, or has only zero vectors while a
                         center is set
         """
-        assert vectors.shape[1] == self.dim, (
-            f"Expected vectors of shape (n, {self.dim}), got {vectors.shape}"
-        )
+        # Check before centering: a single column would broadcast across the whole center.
+        if vectors.ndim != 2 or vectors.shape[1] != self.dim:
+            raise AssertionError(f"Expected vectors of shape (n, {self.dim}), got {vectors.shape}")
 
         if self.center is not None:
             # skip zero token vectors (such as padding): centered, they would count as -center
