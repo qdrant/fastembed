@@ -162,8 +162,7 @@ class OnnxTextModel(OnnxModel[T]):
             is_small = True
 
         if parallel is None or is_small:
-            if not hasattr(self, "model") or self.model is None:
-                self.load_onnx_model()
+            self._ensure_model()
             if isinstance(documents, list) and len(documents) == 1:
                 # one text needs no length sorting or windows, e.g. a query
                 self._run_state().defer_shrinkage = False

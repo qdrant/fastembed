@@ -191,6 +191,9 @@ class OnnxModel(Generic[T]):
     _arenas_grown: bool = False
     # guards `_arenas_grown`; one for all models, as it's held only while the flag changes
     _arena_lock = threading.Lock()
+    # Only the flag is guarded, so different models can load in parallel.
+    _load_condition = threading.Condition()
+    _loading = False
 
     @classmethod
     def _get_worker_class(cls) -> type["EmbeddingWorker[T]"]:
@@ -591,6 +594,25 @@ class OnnxModel(Generic[T]):
             )
         if "enable_cpu_mem_arena" in extra_options:
             session_options.enable_cpu_mem_arena = extra_options["enable_cpu_mem_arena"]
+
+    def _ensure_model(self) -> None:
+        """Wait for the whole model, including the tokenizer or processor, before inference."""
+        with self._load_condition:
+            while self._loading:
+                self._load_condition.wait()
+            if getattr(self, "model", None) is not None:
+                return
+            self._loading = True
+        try:
+            self.load_onnx_model()
+        except BaseException:
+            # A session may already have been assigned when a later step fails.
+            self.model = None
+            raise
+        finally:
+            with self._load_condition:
+                self._loading = False
+                self._load_condition.notify_all()
 
     def load_onnx_model(self) -> None:
         raise NotImplementedError("Subclasses must implement this method")
