@@ -350,14 +350,17 @@ class Bm25(SparseTextEmbeddingBase):
         Returns:
             dict[int, float]: The token_id to term frequency mapping.
         """
-        tf_map: dict[int, float] = {}
+        # Combine counts for stems that share an index before applying BM25 saturation.
+        index_counts: Counter[int] = Counter()
+        for stemmed_token, num_occurrences in Counter(tokens).items():
+            index_counts[self._cached_token_id(stemmed_token)] += num_occurrences
+
         doc_len = len(tokens)
         length_norm = self.k * (1 - self.b + self.b * doc_len / self.avg_len)
-        for stemmed_token, num_occurrences in Counter(tokens).items():
-            token_id = self._cached_token_id(stemmed_token)
-            tf_map[token_id] = num_occurrences * (self.k + 1)
-            tf_map[token_id] /= num_occurrences + length_norm
-        return tf_map
+        return {
+            token_id: num_occurrences * (self.k + 1) / (num_occurrences + length_norm)
+            for token_id, num_occurrences in index_counts.items()
+        }
 
     @classmethod
     def compute_token_id(cls, token: str) -> int:

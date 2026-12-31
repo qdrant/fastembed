@@ -1,5 +1,6 @@
 import os
 from contextlib import contextmanager
+from pathlib import Path
 
 import numpy as np
 import onnxruntime as ort
@@ -257,6 +258,40 @@ def test_minicoil_colliding_oov_words(model_cache) -> None:
     # the document sums both words' weights at the shared index, the query keeps 1.0 there
     assert doc.values.tolist() == pytest.approx([control_doc.values.sum()])
     assert query.values.tolist() == [1.0]
+
+
+def test_bm25_aggregates_colliding_token_counts(tmp_path: Path) -> None:
+    (tmp_path / "config.json").write_text("{}", encoding="utf-8")
+    model = SparseTextEmbedding(
+        "Qdrant/bm25",
+        cache_dir=str(tmp_path),
+        specific_model_path=str(tmp_path),
+        local_files_only=True,
+        disable_stemmer=True,
+        k=2.0,
+        b=0.5,
+        avg_len=4.0,
+    )
+    shared_id = Bm25.compute_token_id("word14053")
+    assert Bm25.compute_token_id("word39850") == shared_id
+    apple_id = Bm25.compute_token_id("apple")
+    assert apple_id != shared_id
+    colliding = [
+        "word14053 word14053 word39850 apple",
+        "word39850 word14053 word14053 apple",
+    ]
+    control = "word14053 word14053 apple apple"
+
+    first, second, distinct = model.embed([*colliding, control])
+    for embedding in (first, second):
+        assert embedding.indices.tolist() == [shared_id, apple_id]
+        # The shared index occurs three times in four tokens, so its weight is 9 / 5.
+        assert embedding.values.tolist() == pytest.approx([1.8, 1.0])
+
+    assert distinct.as_dict() == pytest.approx({shared_id: 1.5, apple_id: 1.5})
+    for query in model.query_embed(colliding):
+        assert sorted(query.indices.tolist()) == sorted([shared_id, apple_id])
+        assert query.values.tolist() == [1.0, 1.0]
 
 
 def test_stem_with_stopwords_and_punctuation(model_cache) -> None:
