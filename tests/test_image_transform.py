@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from PIL import ExifTags, Image
 
-from fastembed.image.transform.functional import normalize, resize
+from fastembed.image.transform.functional import center_crop, normalize, resize
 from fastembed.image.transform.operators import (
     CenterCrop,
     Compose,
@@ -177,3 +177,30 @@ def test_open_image_rectangular_resize_respects_exif_orientation(
         expected = rotated_size if orientation in (5, 6, 7, 8) else unrotated_size
         assert image.size == expected
         assert np.asarray(processor([image])).shape == (1, 3, *size)
+
+
+@pytest.mark.parametrize(
+    ("image_shape", "crop_size"),
+    [
+        ((2, 3, 6, 8), (4, 4)),  # batched crop
+        ((2, 3, 3, 3), (4, 4)),  # batched zero-padding
+        ((2, 3, 3, 8), (5, 4)),  # batched mixed pad + crop
+    ],
+)
+def test_center_crop_batched_matches_per_image(
+    image_shape: tuple[int, int, int, int], crop_size: tuple[int, int]
+) -> None:
+    """A batched (N, C, H, W) array must match cropping each (C, H, W) image."""
+    rng = np.random.default_rng(0)
+    batch = rng.random(image_shape).astype(np.float32)
+
+    result = center_crop(batch, size=crop_size)
+    expected = np.stack([center_crop(image, size=crop_size) for image in batch])
+
+    assert result.shape == expected.shape
+    np.testing.assert_array_equal(result, expected)
+
+
+def test_center_crop_rejects_1d_array() -> None:
+    with pytest.raises(ValueError, match="at least 2 dimensions"):
+        center_crop(np.zeros((4,), dtype=np.float32), size=(2, 2))
