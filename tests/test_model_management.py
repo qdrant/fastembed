@@ -17,6 +17,7 @@ from unittest.mock import Mock, call
 import pytest
 from huggingface_hub.hf_api import RepoFile
 
+from fastembed import TextEmbedding
 from fastembed.common import model_management
 from fastembed.common.model_description import BaseModelDescription, ModelSource
 from fastembed.common.model_management import ModelManagement
@@ -129,6 +130,23 @@ def test_online_download_ignores_older_cached_snapshot(
     # the size check ran on the new file, and only on it (keys use the OS path separator)
     metadata = json.loads((repo_dir / ModelManagement.METADATA_FILE).read_text())
     assert list(metadata) == [str(Path("snapshots/new/tokenizer.json"))]
+
+
+@pytest.mark.parametrize("offline_env", [False, True])
+def test_cache_miss_raises_without_error_logs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, offline_env: bool
+) -> None:
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1" if offline_env else "0")
+    logger = Mock()
+    monkeypatch.setattr(model_management, "logger", logger)
+    model = "BAAI/bge-small-en-v1.5"
+
+    with pytest.raises(ValueError) as exc:
+        TextEmbedding(model, cache_dir=str(tmp_path), local_files_only=not offline_env)
+
+    logger.error.assert_not_called()
+    assert model in str(exc.value)
+    assert str(tmp_path) in str(exc.value)
 
 
 @pytest.mark.parametrize("retries,delays", [(1, []), (3, [3.0, 9.0])])
