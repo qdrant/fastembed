@@ -30,3 +30,10 @@ def test_fingerprint():
     # hashed as float32 in C order, so dtype and memory layout don't change it
     assert fingerprint(matrix) == fingerprint(np.asfortranarray(matrix.astype(np.float64)))
     assert fingerprint(matrix) != fingerprint(matrix + 1)
+
+
+@pytest.mark.parametrize("dims", [(1, 3), (3, 1)])
+def test_compute_center_rejects_broadcastable_dimensions(dims):
+    multivectors = (np.ones((2, dim), dtype=np.float32) for dim in dims)
+    with pytest.raises(ValueError, match="dimension"):
+        compute_center(multivectors)
