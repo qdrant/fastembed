@@ -1,7 +1,10 @@
-from typing import Any, Iterable, Sequence, Type
+import warnings
+from collections.abc import Iterable, Sequence
 from dataclasses import asdict
+from typing import Any, ClassVar
 
 from fastembed.common import OnnxProvider
+from fastembed.common.model_description import SparseModelDescription
 from fastembed.common.types import Device
 from fastembed.sparse.bm25 import Bm25
 from fastembed.sparse.bm42 import Bm42
@@ -12,12 +15,10 @@ from fastembed.sparse.sparse_embedding_base import (
     SparseTextEmbeddingBase,
 )
 from fastembed.sparse.splade_pp import SpladePP
-import warnings
-from fastembed.common.model_description import SparseModelDescription
 
 
 class SparseTextEmbedding(SparseTextEmbeddingBase):
-    EMBEDDINGS_REGISTRY: list[Type[SparseTextEmbeddingBase]] = [
+    EMBEDDINGS_REGISTRY: ClassVar[list[type[SparseTextEmbeddingBase]]] = [
         SpladePP,
         Bm42,
         Bm25,
@@ -157,3 +158,12 @@ class SparseTextEmbedding(SparseTextEmbeddingBase):
             int: Sum of number of tokens in the texts.
         """
         return self.model.token_count(texts, batch_size=batch_size, **kwargs)
+
+    def warmup(self, lengths: Sequence[int] | None = None) -> None:
+        """For models with CoreML support, e.g. miniCOIL, loads the model and, for CoreML, loads
+        `lengths` (all by default) up front, compiling them the first time. Without
+        `lazy_load=True`, the constructor already loads them all. Other models load on first use.
+
+        `lengths` must be among the model's CoreML lengths, after the model's limit applies.
+        """
+        self.model.warmup(lengths)

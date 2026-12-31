@@ -1,11 +1,11 @@
 from collections import defaultdict
-from typing import Iterable
+from collections.abc import Iterable
 
-from py_rust_stemmers import SnowballStemmer
 import numpy as np
-from tokenizers import Tokenizer
 from numpy.typing import NDArray
+from py_rust_stemmers import SnowballStemmer
 
+from fastembed.common._tokenizers_compat import CompatTokenizer
 from fastembed.common.types import NumpyArray
 
 
@@ -18,7 +18,7 @@ class VocabTokenizerBase:
 
 
 class VocabTokenizer(VocabTokenizerBase):
-    def __init__(self, tokenizer: Tokenizer):
+    def __init__(self, tokenizer: CompatTokenizer):
         self.tokenizer = tokenizer
 
     def tokenize(self, sentence: str) -> NumpyArray:
@@ -65,8 +65,7 @@ class VocabResolver:
 
     def save_vocab(self, path: str) -> None:
         with open(path, "w") as f:
-            for word in self.words:
-                f.write(word + "\n")
+            f.writelines(word + "\n" for word in self.words)
 
     def save_json_vocab(self, path: str) -> None:
         import json

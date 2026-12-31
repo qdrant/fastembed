@@ -36,6 +36,28 @@ embedding_model = TextEmbedding()
 embeddings: list[np.ndarray] = embedding_model.embed(documents)
 ```
 
+## Model cache
+
+FastEmbed downloads model files the first time a model is initialized. By default, the cache directory is named `fastembed_cache` inside the system temporary directory. If that directory is cleaned up between runs, models may need to be downloaded again.
+
+To use a persistent cache directory, pass `cache_dir` when creating a model:
+
+```python
+import os
+
+from fastembed import TextEmbedding
+
+embedding_model = TextEmbedding(cache_dir=os.path.expanduser("~/.cache/fastembed"))
+```
+
+You can also set the `FASTEMBED_CACHE_PATH` environment variable to choose the default cache directory for model classes that do not receive an explicit `cache_dir`:
+
+```bash
+export FASTEMBED_CACHE_PATH=$HOME/.cache/fastembed
+```
+
+When running FastEmbed in a container, mount the cache directory as a volume so downloaded model files are kept when the container is recreated. The container user must be able to write to the volume.
+
 ## Usage with Qdrant
 
 Installation with Qdrant Client in Python:

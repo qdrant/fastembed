@@ -16,26 +16,45 @@ env:
 jobs:
   test:
 
+    strategy:
+      # a failure with one version must not cancel the run with the other
+      fail-fast: false
+      matrix:
+        # The lock pins tokenizers 1.x; 0.x has a different API, which the compat layer covers
+        tokenizers:
+          - locked
+          - '0.x'
+
     # linux runners have 16 GB of RAM, enough for every model tested in ci (colpali is skipped in ci,
     # gpu tests are skipped everywhere)
     runs-on: ubuntu-latest
     timeout-minutes: 180
 
-    name: Python 3.14 weekly test
+    name: Python 3.14 weekly test${{ matrix.tokenizers == '0.x' && ' with tokenizers 0.x' || '' }}
 
     outputs:
-      report: ${{ steps.report.outputs.report }}
+      # matrix jobs share their outputs, so each one fills its own
+      report_locked: ${{ matrix.tokenizers == 'locked' && steps.report.outputs.report || '' }}
+      report_0x: ${{ matrix.tokenizers == '0.x' && steps.report.outputs.report || '' }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Set up uv
-        uses: astral-sh/setup-uv@18d369b23da25a81e9458561248e1aafff6a70fa # v10.3.1
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: '3.14'
       - name: Install dependencies
         run: uv sync --locked --no-group dev --no-group docs
+      - name: Install tokenizers 0.x
+        if: matrix.tokenizers == '0.x'
+        run: uv pip install "tokenizers<1"
+      - name: Show the tokenizers version
+        id: tokenizers
+        shell: bash
+        run: |
+          uv pip show tokenizers | sed -n 's/^Version: /version=/p' | tee -a "$GITHUB_OUTPUT"
 
       - name: Run pytest
         # explicit bash runs with pipefail, so tee keeps pytest's exit code
@@ -52,6 +71,8 @@ jobs:
         id: report
         if: failure() || cancelled()
         shell: bash
+        env:
+          TOKENIZERS: ${{ steps.tokenizers.outputs.version || matrix.tokenizers }}
         run: |
           {
             if grep -q 'short test summary info' pytest.log 2>/dev/null; then
@@ -59,17 +80,21 @@ jobs:
             elif [ -s pytest.log ]; then
               echo "No pytest test summary, last lines of its output:"
               tail -n 50 pytest.log
+            else
+              echo "No pytest output, the tests failed to start."
             fi
           } > summary.txt
-          head -c 60000 summary.txt > report.txt  # issue bodies are limited to 65536 characters
-          if [ -s report.txt ]; then
-            delimiter="EOF_$(openssl rand -hex 16)"
-            {
-              echo "report<<$delimiter"
-              sed '$a\' report.txt  # appends a newline only if the cut left the last line without one
-              echo "$delimiter"
-            } >> "$GITHUB_OUTPUT"
-          fi
+          # issue bodies are limited to 65536 characters, and both jobs can fail
+          head -c 30000 summary.txt > report.txt
+          delimiter="EOF_$(openssl rand -hex 16)"
+          {
+            echo "report<<$delimiter"
+            echo "### tokenizers $TOKENIZERS"
+            echo '```text'
+            sed '$a\' report.txt  # appends a newline only if the cut left the last line without one
+            echo '```'
+            echo "$delimiter"
+          } >> "$GITHUB_OUTPUT"
 
   report:
     # a timed out job is cancelled rather than failed, so check the result instead of failure()
@@ -87,7 +112,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RESULT: ${{ needs.test.result }}
-          REPORT: ${{ needs.test.outputs.report }}
+          REPORT_LOCKED: ${{ needs.test.outputs.report_locked }}
+          REPORT_0X: ${{ needs.test.outputs.report_0x }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           SHA: ${{ github.sha }}
         run: |
@@ -97,12 +123,10 @@ jobs:
             echo "Result: $RESULT"
             echo "Commit: $SHA"
             echo
-            if [ -n "$REPORT" ]; then
-              echo '```text'
-              printf '%s\n' "$REPORT"
-              echo '```'
+            if [ -n "$REPORT_LOCKED$REPORT_0X" ]; then
+              printf '%s\n\n' "$REPORT_LOCKED" "$REPORT_0X"
             else
-              echo "No pytest summary: tests failed to start or the job timed out, see the run log."
+              echo "No report from the test jobs, see the run log."
             fi
           } > body.md
           issue=$(gh issue list --state open --search "in:title \"$title\"" --json number,title \
