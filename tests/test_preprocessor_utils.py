@@ -210,6 +210,40 @@ def test_max_context_resolution(make_model_dir, model_max_length, max_length, ex
 
 
 @pytest.mark.parametrize(
+    "max_length,expected",
+    [
+        (None, 512),  # no cap keeps the limit of tokenizer_config.json
+        (128, 128),
+        (512, 512),
+        (1024, 512),  # the cap can only lower the limit
+    ],
+)
+def test_max_length_caps_the_config_limit(make_model_dir, max_length, expected) -> None:
+    model_dir = make_model_dir(tokenizer_config={"model_max_length": 512, "max_length": None})
+
+    tokenizer, _ = load_tokenizer(model_dir, max_length=max_length)
+
+    assert tokenizer.truncation["max_length"] == expected
+
+
+def test_max_length_below_the_special_tokens_raises(make_model_dir) -> None:
+    """bge adds [CLS] and [SEP] to every text, so a cap of 1 can't be met."""
+    model_dir = make_model_dir()
+
+    with pytest.raises(ValueError, match="special tokens"):
+        load_tokenizer(model_dir, max_length=1)
+
+
+def test_max_length_equal_to_the_special_tokens_keeps_only_them(make_model_dir) -> None:
+    model_dir = make_model_dir()
+
+    tokenizer, special_token_to_id = load_tokenizer(model_dir, max_length=2)
+    encoding = tokenizer.encode("fastembed is maintained by qdrant")
+
+    assert list(encoding.ids) == [special_token_to_id["[CLS]"], special_token_to_id["[SEP]"]]
+
+
+@pytest.mark.parametrize(
     "serialized_direction,truncation_side,expected",
     [
         (None, None, "right"),

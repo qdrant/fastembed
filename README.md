@@ -77,6 +77,7 @@ TextEmbedding.add_custom_model(
     sources=ModelSource(hf="intfloat/multilingual-e5-small"),  # can be used with an `url` to load files from a private storage
     dim=384,
     model_file="onnx/model.onnx",  # can be used to load an already supported model with another optimization or quantization, e.g. onnx/model_O4.onnx
+    max_length=256,  # optional, truncates texts to fewer tokens than tokenizer_config.json allows (512 here), e.g. to the length a model was trained at
 )
 model = TextEmbedding(model_name="intfloat/multilingual-e5-small")
 embeddings = list(model.embed(documents))

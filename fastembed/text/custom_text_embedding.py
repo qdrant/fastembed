@@ -1,5 +1,6 @@
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, ClassVar
 
 import numpy as np
@@ -11,6 +12,7 @@ from fastembed.common.model_description import (
     PoolingType,
 )
 from fastembed.common.onnx_model import OnnxOutputContext
+from fastembed.common.preprocessor_utils import load_tokenizer
 from fastembed.common.types import Device, NumpyArray
 from fastembed.common.utils import first_token_pooling, last_token_pooling, mean_pooling, normalize
 from fastembed.text.onnx_embedding import OnnxTextEmbedding
@@ -58,6 +60,11 @@ class CustomTextEmbedding(OnnxTextEmbedding):
         self._normalization = postprocessing_config.normalization
         if postprocessing_config.output_name is not None:
             self.ONNX_OUTPUT_NAMES = [postprocessing_config.output_name]
+
+    def _load_tokenizer(self, model_dir: Path) -> None:
+        self.tokenizer, self.special_token_to_id = load_tokenizer(
+            model_dir=model_dir, max_length=self.model_description.max_length
+        )
 
     def load_onnx_model(self) -> None:
         super().load_onnx_model()

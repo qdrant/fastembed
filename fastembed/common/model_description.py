@@ -42,9 +42,13 @@ class BaseModelDescription:
 class DenseModelDescription(BaseModelDescription):
     dim: int | None = None
     tasks: dict[str, Any] | None = field(default_factory=dict)
+    # caps the tokenizer truncation limit from tokenizer_config.json, it can only lower it
+    max_length: int | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         assert self.dim is not None, "dim is required for dense model description"
+        if self.max_length is not None and self.max_length <= 0:
+            raise ValueError(f"max_length must be a positive integer, got {self.max_length}")
 
 
 @dataclass(frozen=True)
