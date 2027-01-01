@@ -5,6 +5,7 @@ import tempfile
 import unicodedata
 from collections.abc import Callable, Iterable, Sized
 from dataclasses import dataclass
+from functools import cache
 from itertools import chain, islice
 from pathlib import Path
 from typing import Any, TypeVar
@@ -358,8 +359,18 @@ def _cpu_quota_limit(directory: Path, v2: bool) -> int | None:
         return None
 
 
+@cache
+def _unicode_punctuation() -> frozenset[str]:
+    return frozenset(
+        char
+        for char in map(chr, range(sys.maxunicode + 1))
+        if unicodedata.category(char).startswith("P")
+    )
+
+
 def get_all_punctuation() -> set[str]:
-    return {chr(i) for i in range(sys.maxunicode) if unicodedata.category(chr(i)).startswith("P")}
+    """Return a fresh set without scanning Unicode for every BM25 or MiniCOIL instance."""
+    return set(_unicode_punctuation())
 
 
 def remove_non_alphanumeric(text: str) -> str:
