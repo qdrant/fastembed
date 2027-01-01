@@ -21,6 +21,7 @@ from fastembed.common.model_management import ModelManagement
 from fastembed.common.onnx_model import OnnxModel
 from fastembed.common.utils import (
     TokenBatch,
+    get_all_punctuation,
     iter_batch,
     iter_length_sorted_windows,
     last_token_pooling,
@@ -122,6 +123,18 @@ def test_normalize_does_not_overflow_float16():
 
     assert normalized.dtype == np.float16
     assert np.array_equal(normalized, np.full((1, 1024), 1 / 32))
+
+
+def test_punctuation_is_cached_but_sets_are_independent(monkeypatch: pytest.MonkeyPatch) -> None:
+    punctuation = get_all_punctuation()
+    assert {"!", "،", "。"} <= punctuation
+    punctuation.clear()
+
+    def unexpected_scan(char: str) -> str:
+        pytest.fail("Repeated punctuation lookup scanned Unicode again")
+
+    monkeypatch.setattr("fastembed.common.utils.unicodedata.category", unexpected_scan)
+    assert {"!", "،", "。"} <= get_all_punctuation()
 
 
 def test_iter_batch_accepts_positive_size():

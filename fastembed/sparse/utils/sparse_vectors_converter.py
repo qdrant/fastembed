@@ -30,7 +30,7 @@ class SparseVectorConverter:
         b: float = 0.75,
         avg_len: float = 150.0,
     ):
-        punctuation = set(get_all_punctuation())
+        punctuation = get_all_punctuation()
         special_tokens = {"[CLS]", "[SEP]", "[PAD]", "[UNK]", "[MASK]"}
 
         self.stemmer = stemmer
