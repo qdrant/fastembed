@@ -110,6 +110,16 @@ def load_tokenizer(
     tokens_map = load_special_tokens(model_dir)
 
     tokenizer = wrap_tokenizer(Tokenizer.from_file(str(tokenizer_path)))
+    if max_length is not None:
+        # A cap below the special tokens added to every text can't be met: tokenizers 0.x then
+        # skips truncation altogether, 1.x returns the special tokens, both exceed the cap.
+        # An empty text encodes to just these tokens; padding is masked out of the count.
+        special_tokens = sum(tokenizer.encode("").attention_mask)
+        if max_length < special_tokens:
+            raise ValueError(
+                f"max_length={max_length} is less than the {special_tokens} special tokens the "
+                f"tokenizer in {model_dir} adds to every text"
+            )
     # enable_truncation resets the direction to right unless it is passed. The direction is
     # resolved as in transformers: tokenizer_config.json, then tokenizer.json, then right.
     truncation = tokenizer.truncation or {}
