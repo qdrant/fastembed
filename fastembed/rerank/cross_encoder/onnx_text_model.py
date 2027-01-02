@@ -2,7 +2,7 @@ from collections import deque
 from collections.abc import Iterable, Sequence
 from multiprocessing import get_all_start_methods
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 from tokenizers import Encoding
@@ -152,8 +152,13 @@ class OnnxCrossEncoderModel(OnnxModel[float]):
         is_small = False
 
         if isinstance(pairs, tuple):
-            pairs = [pairs]
-            is_small = True
+            # a single (query, document) pair is a tuple of two strings,
+            # while a tuple of pairs is just another sequence of pairs
+            if len(pairs) == 2 and all(isinstance(item, str) for item in pairs):
+                pairs = [cast(tuple[str, str], pairs)]
+                is_small = True
+            else:
+                pairs = list(pairs)
 
         if isinstance(pairs, list) and len(pairs) < batch_size:
             is_small = True
