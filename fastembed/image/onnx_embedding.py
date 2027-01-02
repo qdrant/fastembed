@@ -1,14 +1,14 @@
-from typing import Any, Iterable, Sequence, Type
+from collections.abc import Iterable, Sequence
+from typing import Any
 
-
-from fastembed.common.types import NumpyArray, Device
 from fastembed.common import ImageInput, OnnxProvider
+from fastembed.common.coreml import CoreMLMixin
+from fastembed.common.model_description import CoreMLModel, DenseModelDescription, ModelSource
 from fastembed.common.onnx_model import OnnxOutputContext
+from fastembed.common.types import Device, NumpyArray
 from fastembed.common.utils import define_cache_dir, normalize
 from fastembed.image.image_embedding_base import ImageEmbeddingBase
 from fastembed.image.onnx_image_model import ImageEmbeddingWorker, OnnxImageModel
-
-from fastembed.common.model_description import DenseModelDescription, ModelSource
 
 supported_onnx_models: list[DenseModelDescription] = [
     DenseModelDescription(
@@ -19,6 +19,7 @@ supported_onnx_models: list[DenseModelDescription] = [
         size_in_GB=0.34,
         sources=ModelSource(hf="Qdrant/clip-ViT-B-32-vision"),
         model_file="model.onnx",
+        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="Qdrant/resnet50-onnx",
@@ -28,6 +29,7 @@ supported_onnx_models: list[DenseModelDescription] = [
         size_in_GB=0.1,
         sources=ModelSource(hf="Qdrant/resnet50-onnx"),
         model_file="model.onnx",
+        coreml=CoreMLModel(),
     ),
     DenseModelDescription(
         model="Qdrant/Unicom-ViT-B-16",
@@ -59,7 +61,9 @@ supported_onnx_models: list[DenseModelDescription] = [
 ]
 
 
-class OnnxImageEmbedding(ImageEmbeddingBase, OnnxImageModel[NumpyArray]):
+class OnnxImageEmbedding(
+    CoreMLMixin[NumpyArray, DenseModelDescription], ImageEmbeddingBase, OnnxImageModel[NumpyArray]
+):
     def __init__(
         self,
         model_name: str,
@@ -109,7 +113,7 @@ class OnnxImageEmbedding(ImageEmbeddingBase, OnnxImageModel[NumpyArray]):
         self.device_id: int | None = None
         if device_id is not None:
             self.device_id = device_id
-        elif self.device_ids is not None:
+        elif self.device_ids:
             self.device_id = self.device_ids[0]
 
         self.model_description = self._get_model_description(model_name)
@@ -121,6 +125,7 @@ class OnnxImageEmbedding(ImageEmbeddingBase, OnnxImageModel[NumpyArray]):
             local_files_only=self._local_files_only,
             specific_model_path=self._specific_model_path,
         )
+        self._init_coreml(kwargs.get("coreml_lengths"))
 
         if not self.lazy_load:
             self.load_onnx_model()
@@ -129,6 +134,9 @@ class OnnxImageEmbedding(ImageEmbeddingBase, OnnxImageModel[NumpyArray]):
         """
         Load the onnx model.
         """
+        if self._coreml_dir is not None:
+            self._load_coreml_model()
+            return
         self._load_onnx_model(
             model_dir=self._model_dir,
             model_file=self.model_description.model_file,
@@ -189,7 +197,7 @@ class OnnxImageEmbedding(ImageEmbeddingBase, OnnxImageModel[NumpyArray]):
         )
 
     @classmethod
-    def _get_worker_class(cls) -> Type["ImageEmbeddingWorker[NumpyArray]"]:
+    def _get_worker_class(cls) -> type["ImageEmbeddingWorker[NumpyArray]"]:
         return OnnxImageEmbeddingWorker
 
     def _preprocess_onnx_input(

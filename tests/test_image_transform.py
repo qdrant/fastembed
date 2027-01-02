@@ -1,9 +1,18 @@
+from pathlib import Path
+
 import numpy as np
 import pytest
-from PIL import Image
+from PIL import ExifTags, Image
 
 from fastembed.image.transform.functional import normalize, resize
-from fastembed.image.transform.operators import Compose
+from fastembed.image.transform.operators import (
+    CenterCrop,
+    Compose,
+    ConvertToRGB,
+    Resize,
+    ResizeLongestEdge,
+    Transform,
+)
 
 
 def test_center_crop_odd_padding_keeps_batch_shape_and_pixels() -> None:
@@ -109,3 +118,62 @@ def test_normalize_channel_count_mismatch_raises(
     image = np.zeros((3, 4, 4), dtype=np.float32)
     with pytest.raises(ValueError, match=expected):
         normalize(image, mean=mean, std=std)
+
+
+@pytest.mark.parametrize(
+    ("first", "expected"),
+    [
+        (Resize(size=224), (800, 600)),  # 1/2 scale keeps 2x the shortest edge
+        (Resize(size=(224, 224)), (800, 600)),
+        (ResizeLongestEdge(size=256), (800, 600)),
+        (Resize(size=448), (1600, 1200)),  # 1/2 scale would go below 2x
+        (CenterCrop(size=(224, 224)), (1600, 1200)),  # no resize to go by
+    ],
+)
+@pytest.mark.parametrize("orientation", [None, 1, 6])
+def test_open_image_decodes_large_jpegs_at_a_reduced_scale(
+    tmp_path: Path, first: Transform, expected: tuple[int, int], orientation: int | None
+) -> None:
+    path = tmp_path / "photo.jpeg"
+    image = Image.new("RGB", (1600, 1200))
+    if orientation is None:
+        image.save(path)
+    else:
+        exif = Image.Exif()
+        exif[ExifTags.Base.Orientation] = orientation
+        image.save(path, exif=exif)
+    with Compose([ConvertToRGB(), first]).open_image(path) as image:
+        assert image.size == (expected[::-1] if orientation == 6 else expected)
+
+
+@pytest.mark.parametrize("orientation", range(1, 9))
+@pytest.mark.parametrize(
+    ("size", "unrotated_size", "rotated_size"),
+    [
+        ((64, 400), (800, 200), (800, 3200)),
+        ((400, 64), (3200, 800), (200, 800)),
+    ],
+)
+def test_open_image_rectangular_resize_respects_exif_orientation(
+    tmp_path: Path,
+    orientation: int,
+    size: tuple[int, int],
+    unrotated_size: tuple[int, int],
+    rotated_size: tuple[int, int],
+) -> None:
+    path = tmp_path / "photo.jpeg"
+    exif = Image.Exif()
+    exif[ExifTags.Base.Orientation] = orientation
+    Image.new("RGB", (3200, 800)).save(path, exif=exif)
+    processor = Compose.from_config(
+        {
+            "do_resize": True,
+            "size": {"height": size[0], "width": size[1]},
+            "do_rescale": False,
+        }
+    )
+
+    with processor.open_image(path) as image:
+        expected = rotated_size if orientation in (5, 6, 7, 8) else unrotated_size
+        assert image.size == expected
+        assert np.asarray(processor([image])).shape == (1, 3, *size)

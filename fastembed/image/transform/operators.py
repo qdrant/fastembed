@@ -1,7 +1,7 @@
-from typing import Any
 import math
+from typing import Any
 
-from PIL import Image
+from PIL import ExifTags, Image, ImageOps
 
 from fastembed.common.types import NumpyArray
 from fastembed.image.transform.functional import (
@@ -9,12 +9,12 @@ from fastembed.image.transform.functional import (
     convert_to_rgb,
     crop_ndarray,
     normalize,
+    pad2square,
     pil2ndarray,
     rescale,
     resize,
     resize_longest_edge,
     resize_ndarray,
-    pad2square,
 )
 
 
@@ -278,8 +278,50 @@ class SquareResize(Transform):
 
 
 class Compose:
+    # decode at least this many times the first resize's target, so that resize still
+    # downsamples and antialiases as it does from the full image
+    DRAFT_MARGIN = 2
+
     def __init__(self, transforms: list[Transform]):
         self.transforms = transforms
+
+    def open_image(self, path: Any) -> Image.Image:
+        """Open an image file; a JPEG is decoded at a lower resolution when the first resize
+        would shrink it more than `DRAFT_MARGIN` times anyway, which skips most of the work of
+        decoding a large photo."""
+        image = Image.open(path)
+        # The resize sees the EXIF-oriented axes, while draft needs the stored axes.
+        swaps_axes = image.getexif().get(ExifTags.Base.Orientation) in (5, 6, 7, 8)
+        size = self._draft_size(image.size[::-1] if swaps_axes else image.size)
+        if size is not None:
+            if swaps_axes:
+                size = size[::-1]
+            image.draft(image.mode, size)  # a no-op for formats other than JPEG
+        # phone cameras store photos rotated, with an EXIF tag saying how to display them;
+        # this loads the pixels, so it must come after draft
+        ImageOps.exif_transpose(image, in_place=True)
+        return image
+
+    def _draft_size(self, size: tuple[int, int]) -> tuple[int, int] | None:
+        """The smallest (width, height) the first resize can start from, None if it can't
+        start from a smaller image."""
+        transforms = [t for t in self.transforms if not isinstance(t, ConvertToRGB)]
+        first = transforms[0] if transforms else None
+        width, height = size
+        if isinstance(first, Resize) and isinstance(first.size, tuple):
+            target_height, target_width = first.size
+            needed = (target_width * self.DRAFT_MARGIN, target_height * self.DRAFT_MARGIN)
+        elif isinstance(first, Resize) and isinstance(first.size, int):
+            scale = first.size * self.DRAFT_MARGIN / min(width, height)
+            needed = (math.ceil(width * scale), math.ceil(height * scale))
+        elif isinstance(first, ResizeLongestEdge):
+            scale = first.size * self.DRAFT_MARGIN / max(width, height)
+            needed = (math.ceil(width * scale), math.ceil(height * scale))
+        else:
+            return None
+        if needed[0] >= width or needed[1] >= height:
+            return None
+        return needed
 
     def __call__(
         self,
@@ -352,6 +394,8 @@ class Compose:
         if mode in ("CLIPImageProcessor", "SiglipImageProcessor"):
             if config.get("do_resize", False):
                 size = config["size"]
+                if isinstance(size, int):  # older CLIP configs store the shortest edge as an int
+                    size = {"shortest_edge": size}
                 if "shortest_edge" in size:
                     size = size["shortest_edge"]
                 elif "height" in size and "width" in size:
@@ -445,11 +489,11 @@ class Compose:
                 else:
                     raise ValueError(f"Invalid crop size: {crop_size_raw}")
                 transforms.append(CenterCrop(size=crop_size))
-        elif mode == "ConvNextFeatureExtractor":
-            pass
-        elif mode == "JinaCLIPImageProcessor":
-            pass
-        elif mode == "Idefics3ImageProcessor":
+        elif (
+            mode == "ConvNextFeatureExtractor"
+            or mode == "JinaCLIPImageProcessor"
+            or mode == "Idefics3ImageProcessor"
+        ):
             pass
         else:
             raise ValueError(f"Preprocessor {mode} is not supported")
@@ -496,9 +540,7 @@ class Compose:
     @staticmethod
     def _get_pad2square(transforms: list[Transform], config: dict[str, Any]) -> None:
         mode = config.get("image_processor_type", "CLIPImageProcessor")
-        if mode == "CLIPImageProcessor":
-            pass
-        elif mode == "ConvNextFeatureExtractor":
+        if mode == "CLIPImageProcessor" or mode == "ConvNextFeatureExtractor":
             pass
         elif mode == "JinaCLIPImageProcessor":
             transforms.append(

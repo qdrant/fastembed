@@ -1,10 +1,10 @@
 import pytest
 
 from fastembed import (
-    TextEmbedding,
-    SparseTextEmbedding,
-    LateInteractionTextEmbedding,
     ImageEmbedding,
+    LateInteractionTextEmbedding,
+    SparseTextEmbedding,
+    TextEmbedding,
 )
 from fastembed.rerank.cross_encoder import TextCrossEncoder
 from tests.config import TEST_MISC_DIR
@@ -33,7 +33,7 @@ def test_gpu_via_providers(device_id: int | None) -> None:
     assert options["CUDAExecutionProvider"]["device_id"] == str(device_id)
 
     embedding_model = SparseTextEmbedding(
-        "prithvida/Splade_PP_en_v1",
+        "prithivida/Splade_PP_en_v1",
         providers=providers,
         cache_dir=CACHE_DIR,
     )
@@ -97,21 +97,21 @@ def test_gpu_cuda_device_ids(device_ids: list[int] | None) -> None:
     )
     list(embedding_model.embed(docs))
     options = embedding_model.model.model.get_provider_options()
-    assert options["CUDAExecutionProvider"]["device_id"] == str(
-        device_id
-    ), f"Text embedding: {options}"
+    assert options["CUDAExecutionProvider"]["device_id"] == str(device_id), (
+        f"Text embedding: {options}"
+    )
 
     embedding_model = SparseTextEmbedding(
-        "prithvida/Splade_PP_en_v1",
+        "prithivida/Splade_PP_en_v1",
         cuda=True,
         device_ids=device_ids,
         cache_dir=CACHE_DIR,
     )
     list(embedding_model.embed(docs))
     options = embedding_model.model.model.get_provider_options()
-    assert options["CUDAExecutionProvider"]["device_id"] == str(
-        device_id
-    ), f"Sparse text embedding: {options}"
+    assert options["CUDAExecutionProvider"]["device_id"] == str(device_id), (
+        f"Sparse text embedding: {options}"
+    )
 
     embedding_model = SparseTextEmbedding(
         "Qdrant/bm42-all-minilm-l6-v2-attentions",
@@ -131,9 +131,9 @@ def test_gpu_cuda_device_ids(device_ids: list[int] | None) -> None:
     )
     list(embedding_model.embed(docs))
     options = embedding_model.model.model.get_provider_options()
-    assert options["CUDAExecutionProvider"]["device_id"] == str(
-        device_id
-    ), f"Late interaction text embedding: {options}"
+    assert options["CUDAExecutionProvider"]["device_id"] == str(device_id), (
+        f"Late interaction text embedding: {options}"
+    )
 
     embedding_model = ImageEmbedding(
         model_name="Qdrant/clip-ViT-B-32-vision",
@@ -147,9 +147,9 @@ def test_gpu_cuda_device_ids(device_ids: list[int] | None) -> None:
     ]
     list(embedding_model.embed(images))
     options = embedding_model.model.model.get_provider_options()
-    assert options["CUDAExecutionProvider"]["device_id"] == str(
-        device_id
-    ), f"Image embedding: {options}"
+    assert options["CUDAExecutionProvider"]["device_id"] == str(device_id), (
+        f"Image embedding: {options}"
+    )
 
     if device_ids is None or len(device_ids) == 1:
         model = TextCrossEncoder(
@@ -162,9 +162,9 @@ def test_gpu_cuda_device_ids(device_ids: list[int] | None) -> None:
         documents = ["Paris is the capital of France.", "Berlin is the capital of Germany."]
         list(model.rerank(query, documents))
         options = embedding_model.model.model.get_provider_options()
-        assert options["CUDAExecutionProvider"]["device_id"] == str(
-            device_id
-        ), f"Text cross encoder: {options}"
+        assert options["CUDAExecutionProvider"]["device_id"] == str(device_id), (
+            f"Text cross encoder: {options}"
+        )
 
 
 @pytest.mark.skip(reason="Requires a multi-gpu server")
@@ -185,7 +185,7 @@ def test_multi_gpu_parallel_inference(device_ids: list[int] | None, parallel: in
     list(embedding_model.embed(docs, batch_size=batch_size, parallel=parallel))
 
     embedding_model = SparseTextEmbedding(
-        "prithvida/Splade_PP_en_v1",
+        "prithivida/Splade_PP_en_v1",
         cuda=True,
         device_ids=device_ids,
         cache_dir=CACHE_DIR,

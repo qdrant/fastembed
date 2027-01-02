@@ -1,12 +1,13 @@
-from typing import Any, Iterable, Type
+from collections.abc import Iterable
+from typing import Any
 
 import onnxruntime as ort
 
-from fastembed.common.types import NumpyArray
+from fastembed.common.model_description import DenseModelDescription, ModelSource
 from fastembed.common.onnx_model import OnnxOutputContext
+from fastembed.common.types import NumpyArray
 from fastembed.common.utils import last_token_pooling, normalize
 from fastembed.text.onnx_embedding import OnnxTextEmbedding, OnnxTextEmbeddingWorker
-from fastembed.common.model_description import DenseModelDescription, ModelSource
 
 supported_last_token_normalized_models: list[DenseModelDescription] = [
     DenseModelDescription(
@@ -37,6 +38,34 @@ supported_last_token_normalized_models: list[DenseModelDescription] = [
         sources=ModelSource(hf="Qdrant/Qwen3-Embedding-0.6B-onnx"),
         model_file="onnx/model_quantized.onnx",
     ),
+    DenseModelDescription(
+        model="papr-ai/papr-embed-code-1-0.6b",
+        dim=1024,
+        description=(
+            "Text embeddings, Unimodal (text), English and code, 8192 input tokens truncation, "
+            "Prefixes for queries/documents: `Instruct: {task_description}\\nQuery:{query}` "
+            "for queries, none for documents, 2026 year."
+        ),
+        license="apache-2.0",
+        size_in_GB=2.38,
+        sources=ModelSource(hf="papr-ai/papr-embed-code-1-0.6b"),
+        model_file="onnx/model.onnx",
+        additional_files=["onnx/model.onnx_data"],
+    ),
+    DenseModelDescription(
+        model="papr-ai/papr-embed-code-1-0.6b-Q",
+        dim=1024,
+        description=(
+            "Text embeddings, Unimodal (text), English and code, 8192 input tokens truncation, "
+            "Prefixes for queries/documents: `Instruct: {task_description}\\nQuery:{query}` "
+            "for queries, none for documents, int8 weights, requires onnxruntime>=1.23, "
+            "2026 year."
+        ),
+        license="apache-2.0",
+        size_in_GB=1.12,
+        sources=ModelSource(hf="papr-ai/papr-embed-code-1-0.6b"),
+        model_file="onnx/model_quantized.onnx",
+    ),
 ]
 
 
@@ -44,7 +73,7 @@ class LastTokenNormalizedEmbedding(OnnxTextEmbedding):
     """Decoder-based embedding models, which pool the last non-padding token and normalize it"""
 
     @classmethod
-    def _get_worker_class(cls) -> Type[OnnxTextEmbeddingWorker]:
+    def _get_worker_class(cls) -> type[OnnxTextEmbeddingWorker]:
         return LastTokenNormalizedEmbeddingWorker
 
     def load_onnx_model(self) -> None:
