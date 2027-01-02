@@ -5,6 +5,7 @@ from typing import Any
 from fastembed.common.coreml import CoreMLMixin, requests_coreml
 from fastembed.common.model_description import CoreMLModel, DenseModelDescription, ModelSource
 from fastembed.common.onnx_model import OnnxOutputContext
+from fastembed.common.openvino import OpenVINOMixin, requests_openvino
 from fastembed.common.types import Device, ModelVariantWarning, NumpyArray, OnnxProvider
 from fastembed.common.utils import define_cache_dir, first_token_pooling, normalize
 from fastembed.text.onnx_text_model import OnnxTextModel, TextEmbeddingWorker
@@ -244,7 +245,10 @@ supported_onnx_models: list[DenseModelDescription] = [
 
 
 class OnnxTextEmbedding(
-    CoreMLMixin[NumpyArray, DenseModelDescription], TextEmbeddingBase, OnnxTextModel[NumpyArray]
+    OpenVINOMixin[NumpyArray, DenseModelDescription],
+    CoreMLMixin[NumpyArray, DenseModelDescription],
+    TextEmbeddingBase,
+    OnnxTextModel[NumpyArray],
 ):
     """Implementation of the Flag Embedding model."""
 
@@ -319,6 +323,7 @@ class OnnxTextEmbedding(
             specific_model_path=self._specific_model_path,
         )
         self._init_coreml(kwargs.get("coreml_lengths"))
+        self._init_openvino(kwargs.get("openvino_lengths"))
 
         if not self.lazy_load:
             self.load_onnx_model()
@@ -387,6 +392,10 @@ class OnnxTextEmbedding(
         return normalize(processed_embeddings)
 
     def load_onnx_model(self) -> None:
+        if self._openvino_dir is not None:
+            self._load_openvino_model()
+            self._suggest_polaris_variant()
+            return
         if self._coreml_dir is not None:
             self._load_coreml_model()
             return
@@ -420,8 +429,10 @@ class OnnxTextEmbedding(
                 f"{int8} is running on the GPU, where its int8 operations fall back to the CPU. "
                 f"Use {fp32} instead."
             )
-        elif name == int8 and requests_coreml(self.providers):
-            message = f"To run Polaris on CoreML, use {fp32} instead of {int8}."
+        elif name == int8 and (
+            requests_coreml(self.providers) or requests_openvino(self.providers)
+        ):
+            message = f"To run Polaris on CoreML or OpenVINO, use {fp32} instead of {int8}."
         else:
             return
         warnings.warn(
