@@ -26,11 +26,11 @@ def compute_center(multivectors: Iterable[NumpyArray]) -> NumpyArray:
     total: np.ndarray | None = None
     count = 0
     for vectors in multivectors:
-        token_vectors = np.asarray(vectors, dtype=np.float64)
-        token_vectors = token_vectors[token_vectors.any(axis=1)]
-        token_sum = token_vectors.sum(axis=0)
+        token_vectors: np.ndarray = np.asarray(vectors)
+        # Padding contributes nothing to the sum, so only the count needs a mask.
+        count += int(np.count_nonzero(token_vectors.any(axis=1)))
+        token_sum = np.sum(token_vectors, axis=0, dtype=np.float64)
         total = token_sum if total is None else total + token_sum
-        count += len(token_vectors)
     if total is None or count == 0:
         raise ValueError("Cannot compute a center without token vectors")
     return _finite_center((total / count).astype(np.float32))

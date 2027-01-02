@@ -16,6 +16,17 @@ def test_compute_center():
         compute_center([])
 
 
+def test_compute_center_with_padding_and_low_precision():
+    # Summing in float16 would overflow the first column.
+    tokens = np.array([[40000, 0], [0, 0], [40000, 3]], dtype=np.float16)
+    padding = np.zeros((2, 2), dtype=np.float16)
+    center = compute_center(iter([tokens, padding, np.array([[1, -3]], dtype=np.float32)]))
+    np.testing.assert_array_equal(center, np.array([26667, 0], dtype=np.float32))
+
+    with pytest.raises(ValueError, match="without token vectors"):
+        compute_center([padding])
+
+
 def test_validate_center():
     assert validate_center(None, 4) is None
     assert validate_center([1, 2, 3, 4], 4).dtype == np.float32
